@@ -11,6 +11,12 @@ See [`docs/versioning.md`](docs/versioning.md) for what the numbers mean and
 
 ## Unreleased
 
+### Added
+
+- The foot of the menu and `/about` say in one line that maply is part of
+  Asterfield, along with framy and ranky, with a link to each, in all sixteen
+  languages.
+
 ## v0.1.0 - 2026-11-25
 
 The first stable maply: v0.1.0-rc.2, which ran on the production bot since

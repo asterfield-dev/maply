@@ -183,8 +183,9 @@ func TestNoThirdPartyHosts(t *testing.T) {
 	}
 	url := regexp.MustCompile(`https?://[a-z0-9.-]+`)
 	allowed := map[string]bool{"https://telegram.org": true, TileHost: true}
-	// Links people tap (attribution, the share sheet) open in Telegram, not from the page.
-	links := map[string]bool{"https://t.me": true, "https://www.mapillary.com": true, "https://panoramax.fr": true, "https://www.openstreetmap.org": true, "https://openfreemap.org": true}
+	// Links people tap (attribution, the share sheet, the menu's foot) open in Telegram, not from the page.
+	links := map[string]bool{"https://t.me": true, "https://www.mapillary.com": true, "https://panoramax.fr": true, "https://www.openstreetmap.org": true, "https://openfreemap.org": true,
+		"https://github.com": true, "https://framy.ws04.cc": true, "https://ranky.ws04.cc": true}
 	for _, name := range appFiles(t) {
 		data, err := fs.ReadFile(embedded, "app/"+name)
 		if err != nil {

@@ -7,6 +7,7 @@ import (
 	"html"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -199,8 +200,8 @@ func TestARequestThatSignsForItselfIsNobodyOnTheSite(t *testing.T) {
 }
 
 // The about page is the home page Google's brand review reads: it names the
-// app and the site, links the privacy page in its language and the owner's
-// Telegram, and leaves no placeholder behind.
+// app and the site, links the privacy page in its language, the owner's
+// Telegram and the rest of Asterfield, and leaves no placeholder behind.
 func TestAboutExplainsTheAppWithoutScript(t *testing.T) {
 	svc := New(Config{Key: []byte("k1"), AppURL: "https://maply.example.org/"})
 	for _, lang := range i18n.Codes() {
@@ -214,12 +215,14 @@ func TestAboutExplainsTheAppWithoutScript(t *testing.T) {
 			`<a href="https://t.me/amtiyo" dir="ltr">@amtiyo</a>`,
 			`<a href="/privacy?lang=` + lang + `">`,
 			"maply.example.org", "@maplyin_bot", "openid", `href="/about?lang=ar"`,
+			`<a href="https://github.com/asterfield-dev" dir="ltr">Asterfield</a>`,
+			`<a href="https://framy.ws04.cc" dir="ltr">framy</a>`, `<a href="https://ranky.ws04.cc" dir="ltr">ranky</a>`,
 		} {
 			if strings.Count(body, want) != 1 {
 				t.Errorf("about in %s has %q %d times, want once", lang, want, strings.Count(body, want))
 			}
 		}
-		if strings.Contains(body, "{site}") || strings.Contains(body, "{privacy}") || strings.Contains(body, "{contact}") || strings.Contains(body, "<script") || strings.Contains(body, "&lt;a") {
+		if regexp.MustCompile(`\{[a-z]+\}`).MatchString(body) || strings.Contains(body, "<script") || strings.Contains(body, "&lt;a") {
 			t.Errorf("about in %s leaves a placeholder, a script or an escaped link", lang)
 		}
 	}

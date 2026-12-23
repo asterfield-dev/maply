@@ -99,11 +99,17 @@ func (s *Service) About() http.Handler {
 }
 
 // The links a line of a text page may carry: "{contact}" is the owner's
-// Telegram, "{privacy}" the privacy page in the page's language.
+// Telegram, "{privacy}" the privacy page in the page's language. "{family}"
+// is the line at the foot of the menu (menu.js), with its links.
 func pageLine(lang, line string) template.HTML {
-	out := strings.ReplaceAll(template.HTMLEscapeString(line), "{contact}", privacyContact)
-	privacy := `<a href="/privacy?lang=` + lang + `">` + template.HTMLEscapeString(i18n.T(lang, "acct.privacy.title")) + `</a>`
-	return template.HTML(strings.ReplaceAll(out, "{privacy}", privacy))
+	line = strings.ReplaceAll(line, "{family}", i18n.T(lang, "app.family"))
+	return template.HTML(strings.NewReplacer(
+		"{contact}", privacyContact,
+		"{privacy}", `<a href="/privacy?lang=`+lang+`">`+template.HTMLEscapeString(i18n.T(lang, "acct.privacy.title"))+`</a>`,
+		"{asterfield}", `<a href="https://github.com/asterfield-dev" dir="ltr">Asterfield</a>`,
+		"{framy}", `<a href="https://framy.ws04.cc" dir="ltr">framy</a>`,
+		"{ranky}", `<a href="https://ranky.ws04.cc" dir="ltr">ranky</a>`,
+	).Replace(template.HTMLEscapeString(line)))
 }
 
 // textPage serves one of the static pages: a title, an intro and sections

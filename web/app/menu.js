@@ -305,6 +305,11 @@
     if (c && b && b.textContent !== c[0]) b.textContent = c[0];
   }
 
+  // The foot of the page: whose maply is, and what stands beside it. /about says the same line (internal/account).
+  const FAMILY = [["asterfield", "Asterfield", "https://github.com/asterfield-dev"], ["framy", "framy", "https://framy.ws04.cc"], ["ranky", "ranky", "https://ranky.ws04.cc"]];
+  const family = () => '<p class="mn-fam">' + FAMILY.reduce((s, [k, name, url]) =>
+    s.replace("{" + k + "}", '<a href="' + url + '" target="_blank" rel="noopener" dir="ltr">' + name + '</a>'), esc(T("family"))) + '</p>';
+
   function menuHTML() {
     const free = window.Free ? '<section class="mn-free" aria-labelledby="mnFree"><div class="mn-h"><b id="mnFree">' + esc(T("free.title")) + '</b>' +
       '<span class="up">' + esc(T("desk.unranked")) + '</span></div><div class="mn-modes">' +
@@ -313,7 +318,7 @@
     const go = (href, k, title, hint) => '<a class="mn-more" href="' + href + '" data-route><b>' + esc(title) + '</b><span>' + esc(hint) + '</span>' + art(k) + '</a>';
     return '<div class="dk-wrap mn"><div class="mn-dayslot" id="mnDay">' + dayHTML() + '</div>' + free +
       '<nav class="mn-pages" aria-label="' + esc(T("desk.nav")) + '">' + go("/days", "days", T("days"), T("desk.days_hint")) +
-      (leaders() ? go("/top", "top", T("desk.top"), T("desk.top_hint")) : "") + go("/me", "me", T("prof.title"), T("desk.me_hint")) + '</nav></div>';
+      (leaders() ? go("/top", "top", T("desk.top"), T("desk.top_hint")) : "") + go("/me", "me", T("prof.title"), T("desk.me_hint")) + '</nav>' + family() + '</div>';
   }
 
   Router.screen("menu", /^\/(?:index\.html)?$/, {
