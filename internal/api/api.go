@@ -239,6 +239,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/days", s.days)
 	mux.HandleFunc("GET /api/day", s.day)
 	mux.HandleFunc("/api/me", s.accounts)
+	// Both: the subtree alone redirects the account's own address, which
+	// DELETE asks for, to one with a slash that nobody serves.
+	mux.HandleFunc("/api/account", s.accounts)
 	mux.HandleFunc("/api/account/", s.accounts)
 	mux.HandleFunc("GET /api/profile", s.profile)
 	mux.HandleFunc("GET /api/face", s.face)

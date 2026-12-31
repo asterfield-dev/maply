@@ -17,6 +17,14 @@ See [`docs/versioning.md`](docs/versioning.md) for what the numbers mean and
   Asterfield, along with framy and ranky, with a link to each, in all sixteen
   languages.
 
+### Fixed
+
+- "Delete account" deletes the account. On production the request was
+  redirected to `/api/account/`, an address nobody serves, so no account could
+  be deleted, on the site or in the Mini App. The tests called the account's
+  handler alone and did not see it; every address of the account is now tested
+  through the whole service.
+
 ## v0.1.0 - 2026-11-25
 
 The first stable maply: v0.1.0-rc.2, which ran on the production bot since

@@ -434,3 +434,22 @@ func TestAnOldGuestCookieMoves(t *testing.T) {
 		t.Fatalf("beside the new cookie the old one counted: answered %v, cookies %v", answered(rr), rr.Result().Cookies())
 	}
 }
+
+// The account is deleted through the API as the page asks for it, not only
+// by the account's own handler: the mux in front redirected it to an address
+// nobody serves.
+func TestAnAccountIsDeletedThroughTheAPI(t *testing.T) {
+	hs := setup(t)
+	oksana := hs.signIn(1, "Oksana")
+	if body := hs.siteExpect("GET", "/api/me", oksana, "", http.StatusOK); !strings.Contains(body, "Oksana") {
+		t.Fatalf("me = %s", body)
+	}
+	hs.siteExpect("DELETE", "/api/account?lang=uk", oksana, `{"confirm":"delete"}`, http.StatusOK)
+	if body := hs.siteExpect("GET", "/api/me", oksana, "", http.StatusOK); !strings.Contains(body, `"account":null`) {
+		t.Fatalf("me after the deletion = %s", body)
+	}
+	var n int
+	if err := hs.pool.QueryRow(context.Background(), `SELECT count(*) FROM maply.account WHERE telegram_user_id = 1`).Scan(&n); err != nil || n != 0 {
+		t.Fatalf("accounts left = %d, %v", n, err)
+	}
+}

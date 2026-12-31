@@ -223,22 +223,13 @@ func run(log *slog.Logger) error {
 	}
 
 	started := time.Now()
-	mux := http.NewServeMux()
-	mux.Handle("/api/", game)
-	mux.Handle("/img/", game)
-	mux.Handle("/face/", game)
-	mux.Handle("/auth/", accounts.Middleware(accounts.Handler()))
-	mux.Handle("GET /privacy", accounts.Privacy())
-	mux.Handle("GET /about", accounts.About())
-	mux.Handle("/thumb/", game)
-	mux.Handle("/og/", game)
+	// The card page is for the renderer, behind a signed link and the chat's
+	// reveal; the shared images are what Telegram fetches.
+	var cardPages http.Handler
 	if cards != nil {
-		// The card page is for the renderer, behind a signed link and the
-		// chat's reveal; the shared images are what Telegram fetches.
-		mux.Handle("/card/", cards.Handler())
+		cardPages = cards.Handler()
 	}
-	mux.Handle("/", app)
-	mux.Handle("/healthz", health.New(store, b.LastPoll, b.Initialized, started, health.Build{
+	mux := routes(game, accounts, app, cardPages, health.New(store, b.LastPoll, b.Initialized, started, health.Build{
 		Version: version, Commit: commit, Date: date,
 	}, log))
 	srv := &http.Server{
@@ -297,6 +288,27 @@ func run(log *slog.Logger) error {
 		log.Warn("scheduler still in a job at exit")
 	}
 	return runErr
+}
+
+// routes is every address of the service: the game's API and pictures, the
+// sign-in, the static pages, the app and the health check. cards is nil
+// without a card renderer.
+func routes(game http.Handler, accounts *account.Service, app, cards, health http.Handler) *http.ServeMux {
+	mux := http.NewServeMux()
+	mux.Handle("/api/", game)
+	mux.Handle("/img/", game)
+	mux.Handle("/face/", game)
+	mux.Handle("/auth/", accounts.Middleware(accounts.Handler()))
+	mux.Handle("GET /privacy", accounts.Privacy())
+	mux.Handle("GET /about", accounts.About())
+	mux.Handle("/thumb/", game)
+	mux.Handle("/og/", game)
+	if cards != nil {
+		mux.Handle("/card/", cards)
+	}
+	mux.Handle("/", app)
+	mux.Handle("/healthz", health)
+	return mux
 }
 
 // connect retries the first PostgreSQL connection. Container DNS inside the
