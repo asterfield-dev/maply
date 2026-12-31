@@ -122,7 +122,14 @@ func (s *Store) AccountOf(ctx context.Context, id Identity) (Account, bool, erro
 	if !id.valid() {
 		return Account{}, false, nil
 	}
-	return s.accountWhere(ctx, s.pool, `a.`+id.column()+` = $1`, id.key(), false)
+	a, ok, err := s.accountWhere(ctx, s.pool, `a.`+id.column()+` = $1`, id.key(), false)
+	if err != nil || ok || id.Kind != KindGoogle {
+		return a, ok, err
+	}
+	// An account keeps one Google number. Someone with two in their
+	// Asterfield account comes back with either, also when maply signs
+	// people in by itself again.
+	return s.accountWhere(ctx, s.pool, `a.id = (SELECT account_id FROM asterfield_link WHERE google_subs @> ARRAY[$1::text] ORDER BY told_at DESC LIMIT 1)`, id.GoogleSub, false)
 }
 
 // Rules decide what happens to the answers of an account that gains a
@@ -276,18 +283,8 @@ func (s *Store) link(ctx context.Context, accountID string, id Identity, merge b
 		if !merge {
 			return Elsewhere, nil
 		}
-		if _, err := tx.Exec(ctx, `UPDATE site_player SET account_id = $1 WHERE account_id = $2`, a.ID, b.ID); err != nil {
-			return "", fmt.Errorf("link: move players: %w", err)
-		}
-		if _, err := tx.Exec(ctx, `UPDATE account SET player = COALESCE(player, $2::uuid) WHERE id = $1`, a.ID, nullUUID(b.Player)); err != nil {
-			return "", fmt.Errorf("link: main player: %w", err)
-		}
-		// b without Telegram had a profile of its own, which goes over to
-		// a's Telegram person before it would go with b.
-		if b.TelegramUserID == 0 && a.TelegramUserID != 0 {
-			if err := s.mergePersona(ctx, tx, b.ID, a.TelegramUserID); err != nil {
-				return "", err
-			}
+		if err := s.absorb(ctx, tx, a.ID, a.TelegramUserID, *b); err != nil {
+			return "", err
 		}
 		// Its sessions and tickets go with it.
 		if _, err := tx.Exec(ctx, `DELETE FROM account WHERE id = $1`, b.ID); err != nil {
@@ -312,6 +309,30 @@ func (s *Store) link(ctx context.Context, accountID string, id Identity, merge b
 		return "", err
 	}
 	return result, tx.Commit(ctx)
+}
+
+// absorb moves what the account from has into the account id: its site
+// players with their history, the profile it had for want of a Telegram, and
+// the Asterfield people it was found for. telegram is the account's Telegram,
+// 0 for none. The caller settles the days and deletes from.
+func (s *Store) absorb(ctx context.Context, tx pgx.Tx, id string, telegram int64, from Account) error {
+	if _, err := tx.Exec(ctx, `UPDATE site_player SET account_id = $1 WHERE account_id = $2`, id, from.ID); err != nil {
+		return fmt.Errorf("absorb: move players: %w", err)
+	}
+	if _, err := tx.Exec(ctx, `UPDATE account SET player = COALESCE(player, $2::uuid) WHERE id = $1`, id, nullUUID(from.Player)); err != nil {
+		return fmt.Errorf("absorb: main player: %w", err)
+	}
+	if telegram != 0 {
+		if err := s.mergePersona(ctx, tx, from.ID, telegram); err != nil {
+			return err
+		}
+	} else if err := s.mergeAccountPersona(ctx, tx, from.ID, id); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `UPDATE asterfield_link SET account_id = $1 WHERE account_id = $2`, id, from.ID); err != nil {
+		return fmt.Errorf("absorb: asterfield: %w", err)
+	}
+	return nil
 }
 
 // Unlink removes the account's sign-in of kind. The last one stays. The
@@ -354,6 +375,12 @@ func (s *Store) Unlink(ctx context.Context, accountID, kind string) error {
 	}
 	if _, err := tx.Exec(ctx, `DELETE FROM link_ticket WHERE account_id = $1`, accountID); err != nil {
 		return fmt.Errorf("unlink: tickets: %w", err)
+	}
+	if kind == KindGoogle {
+		// Nor does a second Google, known from Asterfield, open it.
+		if _, err := tx.Exec(ctx, `UPDATE asterfield_link SET google_subs = '{}' WHERE account_id = $1`, accountID); err != nil {
+			return fmt.Errorf("unlink: asterfield: %w", err)
+		}
 	}
 	return tx.Commit(ctx)
 }
@@ -707,8 +734,11 @@ type Session struct {
 	Hash      [32]byte
 	AccountID string
 	Via       string
-	Created   time.Time
-	Expires   time.Time
+	// AsterfieldSub is whose Asterfield sign-in it came of, empty for one
+	// of maply's own.
+	AsterfieldSub string
+	Created       time.Time
+	Expires       time.Time
 }
 
 // SessionAccount is a live session with the account it opens.
@@ -719,8 +749,8 @@ type SessionAccount struct {
 
 // CreateSession stores a session.
 func (s *Store) CreateSession(ctx context.Context, x Session) error {
-	if _, err := s.pool.Exec(ctx, `INSERT INTO session (token_hash, account_id, via, created_at, expires_at) VALUES ($1, $2, $3, $4, $5)`,
-		x.Hash[:], x.AccountID, x.Via, x.Created, x.Expires); err != nil {
+	if _, err := s.pool.Exec(ctx, `INSERT INTO session (token_hash, account_id, via, asterfield_sub, created_at, expires_at) VALUES ($1, $2, $3, NULLIF($4, ''), $5, $6)`,
+		x.Hash[:], x.AccountID, x.Via, x.AsterfieldSub, x.Created, x.Expires); err != nil {
 		return fmt.Errorf("create session: %w", err)
 	}
 	return nil
@@ -730,10 +760,10 @@ func (s *Store) CreateSession(ctx context.Context, x Session) error {
 func (s *Store) LookupSession(ctx context.Context, hash [32]byte, now time.Time) (SessionAccount, bool, error) {
 	x := SessionAccount{Session: Session{Hash: hash}}
 	err := s.pool.QueryRow(ctx, `
-		SELECT s.account_id::text, s.via, s.created_at, s.expires_at, `+accountColumns+`
+		SELECT s.account_id::text, s.via, COALESCE(s.asterfield_sub, ''), s.created_at, s.expires_at, `+accountColumns+`
 		  FROM session s JOIN account a ON a.id = s.account_id
 		 WHERE s.token_hash = $1 AND s.expires_at > $2`, hash[:], now).
-		Scan(&x.AccountID, &x.Via, &x.Created, &x.Expires,
+		Scan(&x.AccountID, &x.Via, &x.AsterfieldSub, &x.Created, &x.Expires,
 			&x.Account.ID, &x.Account.TelegramUserID, &x.Account.GoogleSub, &x.Account.Player, &x.Account.CreatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return SessionAccount{}, false, nil
@@ -762,13 +792,17 @@ func (s *Store) DeleteSessions(ctx context.Context, accountID, via string) (int6
 	return tag.RowsAffected(), nil
 }
 
-// DeleteExpired removes the sessions and tickets that expired before.
+// DeleteExpired removes the sessions and tickets that expired before, and
+// the ids of Asterfield's events too old to come again.
 func (s *Store) DeleteExpired(ctx context.Context, before time.Time) error {
 	if _, err := s.pool.Exec(ctx, `DELETE FROM session WHERE expires_at < $1`, before); err != nil {
 		return fmt.Errorf("sweep sessions: %w", err)
 	}
 	if _, err := s.pool.Exec(ctx, `DELETE FROM link_ticket WHERE expires_at < $1`, before); err != nil {
 		return fmt.Errorf("sweep tickets: %w", err)
+	}
+	if _, err := s.pool.Exec(ctx, `DELETE FROM asterfield_event WHERE received_at < $1`, before.Add(-eventMemory)); err != nil {
+		return fmt.Errorf("sweep events: %w", err)
 	}
 	return nil
 }

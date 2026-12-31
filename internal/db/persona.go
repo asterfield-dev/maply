@@ -541,16 +541,28 @@ func (s *Store) OwnPhotos(ctx context.Context, ids []int64) (map[int64][]byte, e
 // is kept over one that only came from Telegram. The other username keeps
 // leading to them.
 func (s *Store) mergePersona(ctx context.Context, tx pgx.Tx, accountID string, userID int64) error {
+	return s.movePersona(ctx, tx, accountID, `user_id = $1`, `account_id = NULL, user_id = $2`, userID)
+}
+
+// mergeAccountPersona is mergePersona onto the account into, which has no
+// Telegram either.
+func (s *Store) mergeAccountPersona(ctx context.Context, tx pgx.Tx, accountID, into string) error {
+	return s.movePersona(ctx, tx, accountID, `account_id = $1::uuid`, `account_id = $2::uuid`, into)
+}
+
+// movePersona moves the profile of the site account accountID onto the one
+// where finds by key, or makes it that one with set when there is none.
+func (s *Store) movePersona(ctx context.Context, tx pgx.Tx, accountID, where, set string, key any) error {
 	from, ok, err := s.personaWhere(ctx, tx, `account_id = $1::uuid FOR UPDATE`, accountID)
 	if err != nil || !ok {
 		return err
 	}
-	to, ok, err := s.personaWhere(ctx, tx, `user_id = $1 FOR UPDATE`, userID)
+	to, ok, err := s.personaWhere(ctx, tx, where+` FOR UPDATE`, key)
 	if err != nil {
 		return err
 	}
 	if !ok {
-		_, err := tx.Exec(ctx, `UPDATE persona SET account_id = NULL, user_id = $2, updated_at = now() WHERE id = $1::uuid`, from.ID, userID)
+		_, err := tx.Exec(ctx, `UPDATE persona SET `+set+`, updated_at = now() WHERE id = $1::uuid`, from.ID, key)
 		if err != nil {
 			return fmt.Errorf("merge persona: %w", err)
 		}
