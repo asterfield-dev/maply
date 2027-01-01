@@ -42,6 +42,8 @@ See [`docs/versioning.md`](docs/versioning.md) for what the numbers mean and
   be deleted, on the site or in the Mini App. The tests called the account's
   handler alone and did not see it; every address of the account is now tested
   through the whole service.
+- A long name on the accounts page is cut on a narrow phone and no longer
+  pushes its button off the screen.
 
 ## v0.1.0 - 2026-11-25
 

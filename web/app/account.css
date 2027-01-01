@@ -36,7 +36,7 @@
 
 /* The accounts page. */
 .acct-list { display: flex; flex-direction: column; gap: 8px; }
-.acct-row { display: grid; grid-template-columns: 28px 1fr auto; align-items: center; gap: 12px; padding: 12px; background: var(--field-deep); }
+.acct-row { display: grid; grid-template-columns: 28px minmax(0, 1fr) auto; align-items: center; gap: 12px; padding: 12px; background: var(--field-deep); }
 .acct-row svg { width: 28px; height: 28px; }
 .acct-row b { display: block; font: 700 20px/1.1 var(--display); letter-spacing: .02em; }
 .acct-row span { display: block; color: var(--ink-soft); font-size: 15px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
