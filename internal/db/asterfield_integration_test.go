@@ -5,6 +5,7 @@ package db
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"sync"
@@ -14,10 +15,17 @@ import (
 
 var eventNo int
 
+// at is the clock of Asterfield in these tests, which a sign-in and an event
+// take as it is: what comes later is at.Add.
+var at = time.Date(2026, time.December, 30, 12, 0, 0, 0, time.UTC)
+
 // told applies an event with an id of its own.
 func told(t *testing.T, s *Store, ev AsterfieldEvent, rules Rules) {
 	t.Helper()
 	eventNo++
+	if ev.At.IsZero() {
+		ev.At = at
+	}
 	ev.ID = fmt.Sprintf("%s-%d-%d", t.Name(), time.Now().UnixNano(), eventNo)
 	if fresh, err := s.ApplyAsterfield(context.Background(), ev, rules); err != nil || !fresh {
 		t.Fatalf("event %s = %v, %v", ev.Kind, fresh, err)
@@ -26,7 +34,7 @@ func told(t *testing.T, s *Store, ev AsterfieldEvent, rules Rules) {
 
 func enter(t *testing.T, s *Store, p AsterfieldPerson, guest string, rules Rules) (Account, AsterfieldResult) {
 	t.Helper()
-	acc, res, err := s.SignInAsterfield(context.Background(), p, guest, rules)
+	acc, res, err := s.SignInAsterfield(context.Background(), AsterfieldSignIn{AsterfieldPerson: p, At: at.Add(time.Hour)}, guest, rules)
 	if err != nil {
 		t.Fatalf("sign in %+v: %v", p, err)
 	}
@@ -54,7 +62,7 @@ func own(t *testing.T, s *Store, session byte, ids ...Identity) Account {
 func browserOf(t *testing.T, s *Store, session byte, accountID, via, sub string) {
 	t.Helper()
 	if err := s.CreateSession(context.Background(), Session{Hash: [32]byte{session}, AccountID: accountID, Via: via, AsterfieldSub: sub,
-		Created: time.Now(), Expires: time.Now().Add(time.Hour)}); err != nil {
+		Created: at, Expires: time.Now().Add(time.Hour)}); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -131,7 +139,7 @@ func TestAsterfieldFindsWhoMaplyKnows(t *testing.T) {
 		t.Errorf("a new person = %+v %+v", fresh, res)
 	}
 	for _, p := range []AsterfieldPerson{{Sub: "s-0"}, {TelegramIDs: []int64{1}}, {Sub: "s", TelegramIDs: []int64{-1}}, {Sub: "s", GoogleSubs: []string{""}}} {
-		if a, _, err := s.SignInAsterfield(ctx, p, "", closedRules); err == nil {
+		if a, _, err := s.SignInAsterfield(ctx, AsterfieldSignIn{AsterfieldPerson: p, At: at}, "", closedRules); err == nil {
 			t.Errorf("%+v signed in as %+v", p, a)
 		}
 	}
@@ -245,10 +253,11 @@ func TestAsterfieldJoinsTwoAccountsOfOnePerson(t *testing.T) {
 		a := own(t, s, 1, telegramID(1))
 		b := own(t, s, 2, telegramID(2), googleID("g-2"))
 		acc, res := enter(t, s, AsterfieldPerson{Sub: "s-1", TelegramIDs: []int64{1}, GoogleSubs: []string{"g-2"}}, "", closedRules)
-		if acc.ID != a.ID || res.Merged || acc.GoogleSub != "" {
-			t.Fatalf("= %+v %+v, want the main Telegram's %s alone", acc, res, a.ID)
+		// The Google is theirs, and leads to the other player no more.
+		if acc.ID != a.ID || res.Merged || acc.GoogleSub != "g-2" {
+			t.Fatalf("= %+v %+v, want the main Telegram's %s", acc, res, a.ID)
 		}
-		if kept, ok, _ := s.AccountByID(ctx, b.ID); !ok || kept.TelegramUserID != 2 || kept.GoogleSub != "g-2" || sees(t, s, 2) != b.ID {
+		if kept, ok, _ := s.AccountByID(ctx, b.ID); !ok || kept.TelegramUserID != 2 || kept.GoogleSub != "" || sees(t, s, 2) != b.ID {
 			t.Fatalf("the other player's account = %+v %v", kept, ok)
 		}
 	})
@@ -316,9 +325,10 @@ func TestAsterfieldChangesOfSignIns(t *testing.T) {
 		if !ok || b.ID == a.ID || sees(t, s, 9) != b.ID {
 			t.Fatalf("the second Telegram's account = %+v %v, the browser sees %q", b, ok, sees(t, s, 9))
 		}
-		// The first player lost nothing, nor did the browser from before.
-		if got, _, _ := s.AccountByID(ctx, a.ID); got.TelegramUserID != 1 || got.GoogleSub != "g" || sees(t, s, 1) != a.ID {
-			t.Fatalf("the first Telegram's = %+v", got)
+		// The first player is there still, with the browser from before. The
+		// Google goes with the person.
+		if got, _, _ := s.AccountByID(ctx, a.ID); got.TelegramUserID != 1 || got.GoogleSub != "" || b.GoogleSub != "g" || sees(t, s, 1) != a.ID {
+			t.Fatalf("the first Telegram's = %+v, the second's %+v", got, b)
 		}
 		told(t, s, identities(AsterfieldPerson{Sub: "s", TelegramIDs: []int64{1, 2}}), closedRules)
 		if sees(t, s, 9) != a.ID {
@@ -347,11 +357,15 @@ func TestAsterfieldChangesOfSignIns(t *testing.T) {
 	t.Run("the only sign-in maply knew is removed", func(t *testing.T) {
 		s, a := setup(t, AsterfieldPerson{Sub: "s", TelegramIDs: []int64{1}}, telegramID(1))
 		told(t, s, identities(AsterfieldPerson{Sub: "s"}), closedRules)
-		if got, ok, _ := s.AccountByID(ctx, a.ID); !ok || got.TelegramUserID != 1 || sees(t, s, 9) != "" {
-			t.Fatalf("= %+v %v, the browser sees %q", got, ok, sees(t, s, 9))
+		if got, ok, _ := s.AccountByID(ctx, a.ID); !ok || got.TelegramUserID != 0 || sees(t, s, 1) != "" {
+			t.Fatalf("= %+v %v, the browser of that Telegram sees %q", got, ok, sees(t, s, 1))
 		}
-		if acc, res := enter(t, s, AsterfieldPerson{Sub: "s", GoogleSubs: []string{"g"}}, "", closedRules); !res.Created || acc.ID == a.ID {
-			t.Fatalf("they came back as %+v %+v", acc, res)
+		// It waits for them, and for nobody who has that Telegram now.
+		if acc, res := enter(t, s, AsterfieldPerson{Sub: "s-2", TelegramIDs: []int64{1}}, "", closedRules); !res.Created || acc.ID == a.ID {
+			t.Fatalf("somebody else with the Telegram is %+v %+v", acc, res)
+		}
+		if acc, _ := enter(t, s, AsterfieldPerson{Sub: "s", GoogleSubs: []string{"g"}}, "", closedRules); acc.ID != a.ID || acc.GoogleSub != "g" {
+			t.Fatalf("they came back as %+v, want %s", acc, a.ID)
 		}
 	})
 	t.Run("a Google is removed", func(t *testing.T) {
@@ -387,46 +401,236 @@ func TestAsterfieldChangesOfSignIns(t *testing.T) {
 	})
 }
 
-func TestAsterfieldSignOutAndDeletion(t *testing.T) {
+// open is a browser signed in through Asterfield at a time, in a session of
+// its own there.
+func open(s *Store, session byte, sub, sid string, when time.Time) error {
+	return s.CreateSession(context.Background(), Session{Hash: [32]byte{session}, Via: ViaAsterfield, AsterfieldSub: sub, AsterfieldSID: sid,
+		Created: when, Expires: time.Now().Add(time.Hour)})
+}
+
+func TestAsterfieldSignOut(t *testing.T) {
 	s := testStore(t)
 	ctx := context.Background()
 	threePeople(t, s)
-	a := own(t, s, 1, telegramID(1))
-	p := AsterfieldPerson{Sub: "s", TelegramIDs: []int64{1}}
+	// Anya has a browser from before, two through Asterfield and one in the
+	// account of her other Telegram. Vera has nothing to do with it.
+	a := own(t, s, 1, telegramID(1), googleID("g"))
+	own(t, s, 2, telegramID(2))
+	own(t, s, 3, telegramID(3))
+	p := AsterfieldPerson{Sub: "s", TelegramIDs: []int64{1, 2}, GoogleSubs: []string{"g"}}
 	enter(t, s, p, "", closedRules)
-	browserOf(t, s, 2, a.ID, ViaAsterfield, "s")
-	browserOf(t, s, 3, a.ID, ViaAsterfield, "s-other")
+	for session, sid := range map[byte]string{4: "sid-4", 5: "sid-5"} {
+		if err := open(s, session, "s", sid, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	in := func(name string, want ...byte) {
+		t.Helper()
+		var got []byte
+		for i := byte(1); i < 10; i++ {
+			if sees(t, s, i) != "" {
+				got = append(got, i)
+			}
+		}
+		if !slices.Equal(got, want) {
+			t.Fatalf("%s: signed in are %v, want %v", name, got, want)
+		}
+	}
+	out := func(sid string, when time.Time) AsterfieldEvent {
+		return AsterfieldEvent{Kind: AsterfieldSignOut, Person: AsterfieldPerson{Sub: "s"}, SID: sid, At: when}
+	}
+	refused := func(sid string, when time.Time) {
+		t.Helper()
+		if _, _, err := s.SignInAsterfield(ctx, AsterfieldSignIn{AsterfieldPerson: p, SID: sid, At: when}, "", closedRules); !errors.Is(err, ErrSignedOut) {
+			t.Fatalf("a sign-in of %s at %s = %v", sid, when, err)
+		}
+		if err := open(s, 9, "s", sid, when); !errors.Is(err, ErrSignedOut) {
+			t.Fatalf("a session of %s at %s = %v", sid, when, err)
+		}
+	}
+	in("before", 1, 2, 3, 4, 5)
 
-	ev := AsterfieldEvent{ID: "once-" + a.ID, Kind: AsterfieldSignOut, Person: AsterfieldPerson{Sub: "s"}}
+	told(t, s, out("sid-4", at), closedRules)
+	in("one browser is out", 1, 2, 3, 5)
+	refused("sid-4", at)
+	told(t, s, out("sid-unknown", at), closedRules)
+	in("a browser maply never saw is out", 1, 2, 3, 5)
+
+	// Of everything, in the second the last one began and heard late: whoever
+	// signed in since stays.
+	if err := open(s, 6, "s", "sid-5", at.Add(2*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	ev := out("", at.Add(time.Second))
+	ev.ID = "once-" + a.ID
+	if err := open(s, 7, "s", "sid-5", at.Add(time.Second+300*time.Millisecond)); err != nil {
+		t.Fatal(err)
+	}
 	if fresh, err := s.ApplyAsterfield(ctx, ev, closedRules); err != nil || !fresh {
 		t.Fatalf("sign out = %v %v", fresh, err)
 	}
-	if sees(t, s, 2) != "" || sees(t, s, 1) != a.ID || sees(t, s, 3) != a.ID {
-		t.Fatal("a sign-out ends the sessions of this sub and no others")
-	}
-	// The same event again, after the person has signed in anew.
-	browserOf(t, s, 4, a.ID, ViaAsterfield, "s")
+	in("out of everything", 3, 6)
+	refused("sid-5", at.Add(time.Second))
 	if fresh, err := s.ApplyAsterfield(ctx, ev, closedRules); err != nil || fresh {
 		t.Fatalf("the same event again = %v %v", fresh, err)
 	}
-	if sees(t, s, 4) != a.ID {
-		t.Fatal("a repeated event ended a session started since")
-	}
+	// An older one comes after it.
+	told(t, s, out("", at), closedRules)
+	in("an older sign-out", 3, 6)
+	refused("sid-5", at.Add(time.Second))
 
-	told(t, s, AsterfieldEvent{Kind: AsterfieldDeleted, Person: AsterfieldPerson{Sub: "s"}}, closedRules)
-	if sees(t, s, 4) != "" || sees(t, s, 1) != a.ID {
-		t.Fatal("a deletion ends the sessions of the sub alone")
+	// The sign-out of somebody maply does not know yet: they are on their way.
+	told(t, s, AsterfieldEvent{Kind: AsterfieldSignOut, Person: AsterfieldPerson{Sub: "s-new"}, At: at}, closedRules)
+	if _, _, err := s.SignInAsterfield(ctx, AsterfieldSignIn{AsterfieldPerson: AsterfieldPerson{Sub: "s-new", GoogleSubs: []string{"g-new"}}, At: at}, "", closedRules); !errors.Is(err, ErrSignedOut) {
+		t.Fatalf("a first sign-in from before the sign-out = %v", err)
 	}
-	if n := countOf(t, s, `SELECT count(*) FROM maply.asterfield_link WHERE sub = 's'`); n != 0 {
-		t.Fatal("the sub was not forgotten")
+	// What is kept of it goes when no sign-in can be on its way any more.
+	for _, want := range []int{3, 0} {
+		if err := s.DeleteExpired(ctx, time.Now().Add(-24*time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+		if n := countOf(t, s, `SELECT count(*) FROM maply.asterfield_out`); want == 0 && n != 0 || want != 0 && n < want {
+			t.Fatalf("%d sign-outs are kept, want %d", n, want)
+		}
+		exec(t, s, `UPDATE maply.asterfield_out SET received_at = now() - interval '2 hours'`)
 	}
-	if got, ok, _ := s.AccountByID(ctx, a.ID); !ok || got.TelegramUserID != 1 {
-		t.Fatalf("what the person has in maply went with it: %+v %v", got, ok)
+	if got, ok, _ := s.AccountByID(ctx, a.ID); !ok || got.TelegramUserID != 1 || got.GoogleSub != "g" {
+		t.Fatalf("a sign-out changed the account: %+v", got)
 	}
-	// A new Asterfield account with the same Telegram finds it again.
-	if acc, _ := enter(t, s, AsterfieldPerson{Sub: "s-new", TelegramIDs: []int64{1}}, "", closedRules); acc.ID != a.ID {
-		t.Fatalf("back with another sub: %+v", acc)
+}
+
+// Who deletes their Asterfield account, or disconnects maply, is out here and
+// keeps the game.
+func TestAsterfieldIsLeft(t *testing.T) {
+	ctx := context.Background()
+	for _, kind := range []AsterfieldEventKind{AsterfieldDeleted, AsterfieldDisconnected} {
+		gone := AsterfieldEvent{Kind: kind, Person: AsterfieldPerson{Sub: "s"}}
+		left := func(t *testing.T, p AsterfieldPerson, had ...Identity) (*Store, Account) {
+			s := testStore(t)
+			threePeople(t, s)
+			a := own(t, s, 1, had...)
+			p.Sub = "s"
+			enter(t, s, p, "", closedRules)
+			browserOf(t, s, 2, a.ID, ViaAsterfield, "s")
+			told(t, s, gone, closedRules)
+			if sees(t, s, 1) != "" || sees(t, s, 2) != "" {
+				t.Fatal("somebody is still signed in")
+			}
+			if n := countOf(t, s, `SELECT count(*) FROM maply.asterfield_link`); n != 0 {
+				t.Fatal("the sub was not forgotten")
+			}
+			return s, a
+		}
+		t.Run(string(kind)+", with a Telegram", func(t *testing.T) {
+			s, a := left(t, AsterfieldPerson{TelegramIDs: []int64{1}, GoogleSubs: []string{"g", "g-2"}}, telegramID(1), googleID("g"))
+			for _, g := range []string{"g", "g-2"} {
+				if _, ok, _ := s.AccountOf(ctx, googleID(g)); ok {
+					t.Fatalf("%s still opens the account", g)
+				}
+			}
+			if acc, _ := enter(t, s, AsterfieldPerson{Sub: "s-new", TelegramIDs: []int64{1}, GoogleSubs: []string{"g"}}, "", closedRules); acc.ID != a.ID || acc.GoogleSub != "g" {
+				t.Fatalf("back with another sub: %+v, want %s", acc, a.ID)
+			}
+		})
+		t.Run(string(kind)+", with a Google alone", func(t *testing.T) {
+			s, a := left(t, AsterfieldPerson{GoogleSubs: []string{"g"}}, googleID("g"))
+			if acc, _ := enter(t, s, AsterfieldPerson{Sub: "s-new", GoogleSubs: []string{"g"}}, "", closedRules); acc.ID != a.ID {
+				t.Fatalf("back with another sub: %+v, want %s", acc, a.ID)
+			}
+		})
+		t.Run(string(kind)+", with a Google from before beside it", func(t *testing.T) {
+			s, a := left(t, AsterfieldPerson{TelegramIDs: []int64{1}}, telegramID(1), googleID("g"))
+			if got, _, _ := s.AccountByID(ctx, a.ID); got.GoogleSub != "g" {
+				t.Fatalf("a Google Asterfield never had went: %+v", got)
+			}
+		})
+		// They are back before maply hears that they left. For a while it
+		// takes them for somebody else.
+		t.Run(string(kind)+", and heard of late", func(t *testing.T) {
+			s := testStore(t)
+			threePeople(t, s)
+			exec(t, s, `INSERT INTO maply.site_player (id) VALUES ($1)`, guestA)
+			a, _ := enter(t, s, AsterfieldPerson{Sub: "s", GoogleSubs: []string{"g"}}, guestA, closedRules)
+			acc, _ := enter(t, s, AsterfieldPerson{Sub: "s-new", TelegramIDs: []int64{1}, GoogleSubs: []string{"g"}}, "", closedRules)
+			if acc.ID == a.ID {
+				t.Fatal("a Google of somebody else's opened the account")
+			}
+			told(t, s, gone, closedRules)
+			if players, _ := s.AccountPlayers(ctx, acc.ID); !slices.Equal(players, []string{guestA}) {
+				t.Fatalf("the game they had is lost: %v", players)
+			}
+			if n := countOf(t, s, `SELECT count(*) FROM maply.account`); n != 1 {
+				t.Fatalf("%d accounts", n)
+			}
+		})
 	}
+}
+
+// Two people of Asterfield in one account: each by a way of their own, and
+// out with it.
+func TestAsterfieldStrangersInAnAccount(t *testing.T) {
+	ctx := context.Background()
+	setup := func(t *testing.T, his AsterfieldPerson) (*Store, Account) {
+		s := testStore(t)
+		threePeople(t, s)
+		a := own(t, s, 1, telegramID(1), googleID("g-his"))
+		his.Sub = "his"
+		enter(t, s, AsterfieldPerson{Sub: "hers", TelegramIDs: []int64{1}}, "", closedRules)
+		enter(t, s, his, "", closedRules)
+		browserOf(t, s, 2, a.ID, ViaAsterfield, "hers")
+		browserOf(t, s, 3, a.ID, ViaAsterfield, "his")
+		if sees(t, s, 3) != a.ID {
+			t.Fatal("not in one account")
+		}
+		return s, a
+	}
+	his := AsterfieldPerson{TelegramIDs: []int64{2}, GoogleSubs: []string{"g-his"}}
+
+	t.Run("she unlinks his Google", func(t *testing.T) {
+		s, a := setup(t, his)
+		for _, c := range []struct {
+			kind, sub string
+			want      bool
+		}{{KindGoogle, "hers", false}, {KindGoogle, "", false}, {KindGoogle, "his", true}, {KindTelegram, "hers", true}, {KindTelegram, "his", true}, {KindTelegram, "", true}} {
+			if has, err := s.AsterfieldHas(ctx, a.ID, c.kind, c.sub); err != nil || has != c.want {
+				t.Errorf("%s for %q is in Asterfield = %v %v, want %v", c.kind, c.sub, has, err, c.want)
+			}
+		}
+		if err := s.Unlink(ctx, a.ID, KindGoogle); err != nil {
+			t.Fatal(err)
+		}
+		if sees(t, s, 3) != "" || sees(t, s, 2) != a.ID || sees(t, s, 1) != a.ID {
+			t.Fatalf("the browsers see %q %q %q", sees(t, s, 1), sees(t, s, 2), sees(t, s, 3))
+		}
+		if acc, _ := enter(t, s, AsterfieldPerson{Sub: "his", TelegramIDs: []int64{2}, GoogleSubs: []string{"g-his"}}, "", closedRules); acc.ID == a.ID {
+			t.Fatal("he is back in her account")
+		}
+	})
+	t.Run("he has the Google no more", func(t *testing.T) {
+		s, a := setup(t, his)
+		told(t, s, AsterfieldEvent{Kind: AsterfieldIdentities, Person: AsterfieldPerson{Sub: "his", TelegramIDs: []int64{2}, GoogleSubs: []string{}}}, closedRules)
+		if b, _, _ := s.AccountOf(ctx, telegramID(2)); b.ID == "" || b.ID == a.ID || sees(t, s, 3) != b.ID {
+			t.Fatalf("he is at %+v, his browser at %q", b, sees(t, s, 3))
+		}
+		if sees(t, s, 2) != a.ID {
+			t.Fatal("she is out")
+		}
+	})
+	t.Run("he has another Google", func(t *testing.T) {
+		s, a := setup(t, his)
+		told(t, s, AsterfieldEvent{Kind: AsterfieldIdentities, Person: AsterfieldPerson{Sub: "his", TelegramIDs: []int64{2}, GoogleSubs: []string{"g-his-2"}}}, closedRules)
+		// He is there as before, in the open: she can unlink this one too.
+		if got, _, _ := s.AccountByID(ctx, a.ID); got.GoogleSub != "g-his-2" || sees(t, s, 3) != a.ID {
+			t.Fatalf("= %+v, his browser at %q", got, sees(t, s, 3))
+		}
+	})
+	t.Run("a third one has the Google", func(t *testing.T) {
+		s, a := setup(t, his)
+		c, _ := enter(t, s, AsterfieldPerson{Sub: "third", GoogleSubs: []string{"g-his"}}, "", closedRules)
+		if c.ID == a.ID || sees(t, s, 3) != "" || sees(t, s, 2) != a.ID {
+			t.Fatalf("the third is at %q, his browser at %q, hers at %q", c.ID, sees(t, s, 3), sees(t, s, 2))
+		}
+	})
 }
 
 func TestAsterfieldAccountsMerged(t *testing.T) {
@@ -494,7 +698,7 @@ func TestAsterfieldAccountsMerged(t *testing.T) {
 	})
 }
 
-// Many browsers of one person at once make one account, with maply's own
+// Many browsers of two people at once make one account each, with maply's own
 // sign-in among them.
 func TestAsterfieldSignInsAtOnce(t *testing.T) {
 	s := testStore(t)
@@ -507,9 +711,10 @@ func TestAsterfieldSignInsAtOnce(t *testing.T) {
 			var err error
 			switch i % 3 {
 			case 0:
-				_, _, err = s.SignInAsterfield(ctx, AsterfieldPerson{Sub: "s-1", TelegramIDs: []int64{1}, GoogleSubs: []string{"g-1"}}, "", closedRules)
+				_, _, err = s.SignInAsterfield(ctx, AsterfieldSignIn{AsterfieldPerson: AsterfieldPerson{Sub: "s-1", TelegramIDs: []int64{1}, GoogleSubs: []string{"g-1"}}, At: at}, "", closedRules)
 			case 1:
-				_, _, err = s.SignInAsterfield(ctx, AsterfieldPerson{Sub: "s-2", TelegramIDs: []int64{1}}, "", closedRules)
+				// Another person of Asterfield, with nothing of the first.
+				_, _, err = s.SignInAsterfield(ctx, AsterfieldSignIn{AsterfieldPerson: AsterfieldPerson{Sub: "s-2", TelegramIDs: []int64{2}}, At: at}, "", closedRules)
 			default:
 				_, _, err = s.SignIn(ctx, telegramID(1), "", closedRules)
 			}
@@ -520,7 +725,7 @@ func TestAsterfieldSignInsAtOnce(t *testing.T) {
 	}
 	wg.Wait()
 	acc, _ := enter(t, s, AsterfieldPerson{Sub: "s-1", TelegramIDs: []int64{1}, GoogleSubs: []string{"g-1"}}, "", closedRules)
-	if n := countOf(t, s, `SELECT count(*) FROM maply.account`); n != 1 || acc.TelegramUserID != 1 || acc.GoogleSub != "g-1" {
+	if n := countOf(t, s, `SELECT count(*) FROM maply.account`); n != 2 || acc.TelegramUserID != 1 || acc.GoogleSub != "g-1" {
 		t.Fatalf("%d accounts, %+v", n, acc)
 	}
 }

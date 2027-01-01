@@ -202,8 +202,9 @@ func TestUnlinkKeepsTheLastSignIn(t *testing.T) {
 	if acc, _, _ := s.AccountByID(ctx, a.ID); acc.GoogleSub != "" || acc.TelegramUserID != 1 {
 		t.Fatalf("after unlinking Google = %+v", acc)
 	}
-	// The table holds it too, whatever the code does.
-	rejects(t, s, checkViolation, `UPDATE maply.account SET telegram_user_id = NULL WHERE id = $1`, a.ID)
+	if err := s.Unlink(ctx, a.ID, KindTelegram); !errors.Is(err, ErrLastIdentity) {
+		t.Fatalf("unlink what is left = %v", err)
+	}
 }
 
 func TestSettleKeepsOneAnswerInAnOpenDay(t *testing.T) {

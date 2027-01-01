@@ -52,6 +52,7 @@ type stand struct {
 	google   *oidctest.Provider
 	// asterfield is the fake Asterfield account, once a test turned it on.
 	asterfield *oidctest.Provider
+	there      atomic.Int64
 	cfg        account.Config
 	h          atomic.Pointer[http.Handler]
 	logs       *lockedBuffer
@@ -119,7 +120,7 @@ func setup(t *testing.T) *stand {
 		t.Fatal(err)
 	}
 	for _, stmt := range []string{
-		`TRUNCATE maply.session, maply.link_ticket, maply.account, maply.job, maply.chat_round, maply.guess, maply.site_guess, maply.site_player, maply.chat_settings, maply.round, maply.place, maply.day_closed, maply.free_game, maply.asterfield_event CASCADE`,
+		`TRUNCATE maply.session, maply.link_ticket, maply.account, maply.job, maply.chat_round, maply.guess, maply.site_guess, maply.site_player, maply.chat_settings, maply.round, maply.place, maply.day_closed, maply.free_game, maply.asterfield_event, maply.asterfield_out CASCADE`,
 		`TRUNCATE core.person, core.chat CASCADE`,
 		`TRUNCATE core.language_observation`,
 	} {
@@ -392,11 +393,11 @@ func TestTheCallbackRefusesWhatIsNotItsOwn(t *testing.T) {
 		if got := code(a, back); got != "ok" {
 			t.Fatalf("the first use = %q", got)
 		}
-		// The same callback, with the flow cookie put back: the provider has
-		// used the code.
+		// The same callback, with the flow cookie put back: a sign-in comes
+		// back once, and the provider is not even asked.
 		thief := s.browser()
 		thief.setCookie(account.FlowCookie, flow)
-		if got := code(thief, back); got != "failed" || thief.cookie(account.SessionCookie) != "" {
+		if got := code(thief, back); got != "expired" || thief.cookie(account.SessionCookie) != "" {
 			t.Fatalf("a replayed code = %q", got)
 		}
 	})

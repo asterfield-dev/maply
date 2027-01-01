@@ -468,7 +468,7 @@ func TestAnAsterfieldAccountPlays(t *testing.T) {
 
 	in := func(token string, p db.AsterfieldPerson) {
 		t.Helper()
-		acc, _, err := store.SignInAsterfield(ctx, p, "", db.Rules{
+		acc, _, err := store.SignInAsterfield(ctx, db.AsterfieldSignIn{AsterfieldPerson: p, At: time.Now()}, "", db.Rules{
 			Open:     func(round.Date) bool { return true },
 			Deadline: func(context.Context, int64, round.Date) (time.Time, error) { return hs.now, nil },
 		})

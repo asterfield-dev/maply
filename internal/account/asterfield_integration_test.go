@@ -27,6 +27,10 @@ func (s *stand) on() {
 	if s.asterfield == nil {
 		s.asterfield = oidctest.Start(s.t, "maply", "ast-secret-DO-NOT-LOG", false)
 		s.asterfield.Asterfield = true
+		// Its clock is its own, in whole seconds as its tokens have it, and
+		// stands still: what happens in one test happens in one second.
+		s.there.Store(time.Now().Add(-30 * time.Second).Unix())
+		s.asterfield.Now = func() time.Time { return time.Unix(s.there.Load(), 0) }
 	}
 	cfg := s.cfg
 	cfg.AsterfieldIssuer = s.asterfield.Issuer
@@ -35,6 +39,9 @@ func (s *stand) on() {
 }
 
 func (s *stand) off() { s.restart(s.cfg) }
+
+// tick is the next second at the Asterfield account.
+func (s *stand) tick() { s.there.Add(1) }
 
 // event posts a token to the events' address, as the Asterfield account does.
 func (s *stand) event(token string) int {
@@ -331,7 +338,9 @@ func TestAsterfieldEvents(t *testing.T) {
 	// A session from before, by Telegram itself.
 	s.telegram.SignInAs(anya)
 	native := s.browser()
+	s.move(-time.Minute)
 	native.open(startURL("telegram"))
+	s.move(time.Minute)
 	s.on()
 	s.asterfield.SignInAs(oidctest.Identity{Sub: "ast-anya", ID: 4242, Name: "Anya Petrova", Username: "anya"})
 	in := func() *browser {
@@ -345,7 +354,6 @@ func TestAsterfieldEvents(t *testing.T) {
 	b := in()
 
 	// What is not the account's, or not for maply, does nothing.
-	out := map[string]any{account.EventSignOut: map[string]any{}}
 	fake := s.asterfield
 	for name, token := range map[string]string{
 		"another key":       fake.EventTokenAs("logout+jwt", oidctest.OtherKey(), "ast-anya", "e-key", out),
@@ -369,15 +377,14 @@ func TestAsterfieldEvents(t *testing.T) {
 		t.Fatalf("%d refused events are remembered: the real ones would be taken for repeats", n)
 	}
 
-	// Signed out there: the sessions it opened end, and no other.
+	// Signed out there of everything: every browser is out, also the one from
+	// before there was an Asterfield account.
 	token := fake.EventToken("ast-anya", "e-out", out, nil)
-	if status := s.event(token); status != http.StatusNoContent || b.me() != nil {
-		t.Fatalf("sign-out = %d, me %v", status, b.me())
-	}
-	if native.me() == nil {
-		t.Fatal("a session of Telegram's own sign-in ended with it")
+	if status := s.event(token); status != http.StatusNoContent || b.me() != nil || native.me() != nil {
+		t.Fatalf("sign-out = %d, me %v, the browser from before %v", status, b.me(), native.me())
 	}
 	// The same event again is heard and does nothing to a newer session.
+	s.tick()
 	b = in()
 	if status := s.event(token); status != http.StatusNoContent || b.me() == nil {
 		t.Fatalf("the event again = %d, me %v", status, b.me())
@@ -396,9 +403,6 @@ func TestAsterfieldEvents(t *testing.T) {
 	if seen := b.seen(); seen["telegram"] != float64(5151) {
 		t.Fatalf("after the change the viewer = %v", seen)
 	}
-	if seen := native.seen(); seen["telegram"] != float64(4242) {
-		t.Fatalf("the browser of the other Telegram = %v", seen)
-	}
 
 	// Two people of Asterfield are one: the browser of the former stays.
 	s.move(time.Minute)
@@ -415,7 +419,7 @@ func TestAsterfieldEvents(t *testing.T) {
 	if status := s.tell("ast-anya", "e-del", account.EventDeleted, nil); status != http.StatusNoContent {
 		t.Fatalf("deleted = %d", status)
 	}
-	if b.me() != nil || second.me() != nil || native.me() == nil {
+	if b.me() != nil || second.me() != nil {
 		t.Fatal("the wrong sessions ended with the deletion")
 	}
 	if n := s.countOf(`SELECT count(*) FROM maply.asterfield_link`); n != 0 {

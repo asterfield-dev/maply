@@ -15,7 +15,8 @@ import (
 )
 
 // Accounts on the site (migrations/018_account.sql). An account has at most
-// one Telegram sign-in and one Google sign-in, and at least one of them.
+// one Telegram sign-in and one Google sign-in. Only the Asterfield account can
+// take the last one away, and then its person still has the account.
 
 // The kinds of sign-in.
 const (
@@ -338,7 +339,7 @@ func (s *Store) absorb(ctx context.Context, tx pgx.Tx, id string, telegram int64
 // Unlink removes the account's sign-in of kind. The last one stays. The
 // sessions it opened and the account's tickets end with it, in the same
 // transaction: a sign-in linked by someone else is unlinked to shut them
-// out.
+// out. So do the people of Asterfield it let in.
 func (s *Store) Unlink(ctx context.Context, accountID, kind string) error {
 	col := Identity{Kind: kind}.column()
 	if kind != KindTelegram && kind != KindGoogle {
@@ -363,6 +364,9 @@ func (s *Store) Unlink(ctx context.Context, accountID, kind string) error {
 		return err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	if err := lockAsterfield(ctx, tx); err != nil {
+		return err
+	}
 	tag, err := tx.Exec(ctx, `UPDATE account SET `+col+` = NULL WHERE id = $1 AND `+other+` IS NOT NULL`, accountID)
 	if err != nil {
 		return fmt.Errorf("unlink: %w", err)
@@ -381,6 +385,9 @@ func (s *Store) Unlink(ctx context.Context, accountID, kind string) error {
 		if _, err := tx.Exec(ctx, `UPDATE asterfield_link SET google_subs = '{}' WHERE account_id = $1`, accountID); err != nil {
 			return fmt.Errorf("unlink: asterfield: %w", err)
 		}
+	}
+	if err := dropStrangers(ctx, tx, "", accountID); err != nil {
+		return err
 	}
 	return tx.Commit(ctx)
 }
@@ -737,8 +744,12 @@ type Session struct {
 	// AsterfieldSub is whose Asterfield sign-in it came of, empty for one
 	// of maply's own.
 	AsterfieldSub string
-	Created       time.Time
-	Expires       time.Time
+	// AsterfieldSID is the browser's session there.
+	AsterfieldSID string
+	// Created is when it began. For one that came of Asterfield it is the
+	// time of the sign-in by the clock there.
+	Created time.Time
+	Expires time.Time
 }
 
 // SessionAccount is a live session with the account it opens.
@@ -747,10 +758,14 @@ type SessionAccount struct {
 	Account Account
 }
 
-// CreateSession stores a session.
+// CreateSession stores a session. One that came of Asterfield is
+// ErrSignedOut when the person signed out since.
 func (s *Store) CreateSession(ctx context.Context, x Session) error {
-	if _, err := s.pool.Exec(ctx, `INSERT INTO session (token_hash, account_id, via, asterfield_sub, created_at, expires_at) VALUES ($1, $2, $3, NULLIF($4, ''), $5, $6)`,
-		x.Hash[:], x.AccountID, x.Via, x.AsterfieldSub, x.Created, x.Expires); err != nil {
+	if x.AsterfieldSub != "" {
+		return s.createAsterfieldSession(ctx, x)
+	}
+	if _, err := s.pool.Exec(ctx, `INSERT INTO session (token_hash, account_id, via, created_at, expires_at) VALUES ($1, $2, $3, $4, $5)`,
+		x.Hash[:], x.AccountID, x.Via, x.Created, x.Expires); err != nil {
 		return fmt.Errorf("create session: %w", err)
 	}
 	return nil
@@ -760,10 +775,10 @@ func (s *Store) CreateSession(ctx context.Context, x Session) error {
 func (s *Store) LookupSession(ctx context.Context, hash [32]byte, now time.Time) (SessionAccount, bool, error) {
 	x := SessionAccount{Session: Session{Hash: hash}}
 	err := s.pool.QueryRow(ctx, `
-		SELECT s.account_id::text, s.via, COALESCE(s.asterfield_sub, ''), s.created_at, s.expires_at, `+accountColumns+`
+		SELECT s.account_id::text, s.via, COALESCE(s.asterfield_sub, ''), COALESCE(s.asterfield_sid, ''), s.created_at, s.expires_at, `+accountColumns+`
 		  FROM session s JOIN account a ON a.id = s.account_id
 		 WHERE s.token_hash = $1 AND s.expires_at > $2`, hash[:], now).
-		Scan(&x.AccountID, &x.Via, &x.AsterfieldSub, &x.Created, &x.Expires,
+		Scan(&x.AccountID, &x.Via, &x.AsterfieldSub, &x.AsterfieldSID, &x.Created, &x.Expires,
 			&x.Account.ID, &x.Account.TelegramUserID, &x.Account.GoogleSub, &x.Account.Player, &x.Account.CreatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return SessionAccount{}, false, nil
@@ -792,8 +807,9 @@ func (s *Store) DeleteSessions(ctx context.Context, accountID, via string) (int6
 	return tag.RowsAffected(), nil
 }
 
-// DeleteExpired removes the sessions and tickets that expired before, and
-// the ids of Asterfield's events too old to come again.
+// DeleteExpired removes the sessions and tickets that expired before, the ids
+// of Asterfield's events too old to come again, and its sign-outs no sign-in
+// can be on its way from before.
 func (s *Store) DeleteExpired(ctx context.Context, before time.Time) error {
 	if _, err := s.pool.Exec(ctx, `DELETE FROM session WHERE expires_at < $1`, before); err != nil {
 		return fmt.Errorf("sweep sessions: %w", err)
@@ -803,6 +819,9 @@ func (s *Store) DeleteExpired(ctx context.Context, before time.Time) error {
 	}
 	if _, err := s.pool.Exec(ctx, `DELETE FROM asterfield_event WHERE received_at < $1`, before.Add(-eventMemory)); err != nil {
 		return fmt.Errorf("sweep events: %w", err)
+	}
+	if _, err := s.pool.Exec(ctx, `DELETE FROM asterfield_out WHERE received_at < $1`, time.Now().Add(-outMemory)); err != nil {
+		return fmt.Errorf("sweep sign-outs: %w", err)
 	}
 	return nil
 }

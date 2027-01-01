@@ -206,6 +206,12 @@ func (s *Service) callback(w http.ResponseWriter, r *http.Request) {
 		s.result(w, r, flow{Provider: name, ReturnTo: f.ReturnTo}, codeExpired, nil)
 		return
 	}
+	// Once: the cookie is gone from the browser after this, but whoever kept
+	// it could bring it back with one made-up code after another.
+	if !s.returned.first(f.State) {
+		s.result(w, r, f, codeExpired, errors.New("this sign-in has come back before"))
+		return
+	}
 	q := r.URL.Query()
 	if e := q.Get("error"); e != "" {
 		code := codeFailed
@@ -259,12 +265,21 @@ func (s *Service) callback(w http.ResponseWriter, r *http.Request) {
 		s.result(w, r, f, codeUnavailable, nil)
 		return
 	}
+	// The provider counts what maply brings it. Made-up codes would use that
+	// up for everybody.
+	from := clientIP(r)
+	if s.badCodes.full(from) || !s.codeLimit.allow("") {
+		s.back(w, r, f, codeRateLimited)
+		return
+	}
 	tok, err := p.Exchange(ctx, q.Get("code"), f.Verifier, f.Nonce)
 	if err != nil {
 		code := codeFailed
 		var oe *oidc.Error
 		if errors.As(err, &oe) && oe.Code == oidc.CodeUnavailable {
 			code = codeUnavailable
+		} else if oe != nil && oe.Code == oidc.CodeExchange {
+			s.badCodes.allow(from)
 		}
 		s.result(w, r, f, code, err)
 		return
@@ -335,14 +350,17 @@ func (s *Service) finishLogin(w http.ResponseWriter, r *http.Request, f flow, id
 		s.result(w, r, f, codeFailed, err)
 		return
 	}
-	s.signedIn(w, r, f, acc, created, guest, id.Kind, "", codeOK)
+	s.signedIn(w, r, f, db.Session{AccountID: acc.ID, Via: id.Kind}, created, guest, codeOK)
 }
 
 // signedIn starts the session of a finished sign-in and sends the browser
-// back. sub is the person's in the Asterfield account, when it came of there.
-func (s *Service) signedIn(w http.ResponseWriter, r *http.Request, f flow, acc db.Account, created bool, guest, via, sub, code string) {
+// back.
+func (s *Service) signedIn(w http.ResponseWriter, r *http.Request, f flow, x db.Session, created bool, guest, code string) {
 	ctx := r.Context()
-	if err := s.rotate(ctx, w, r, acc.ID, via, sub); err != nil {
+	if err := s.rotate(ctx, w, r, x); errors.Is(err, db.ErrSignedOut) {
+		s.result(w, r, f, codeExpired, err)
+		return
+	} else if err != nil {
 		s.result(w, r, f, codeFailed, err)
 		return
 	}
@@ -397,15 +415,18 @@ func (s *Service) finishLink(w http.ResponseWriter, r *http.Request, f flow, id 
 	// browser proved only the new one, and when it is signed in to another
 	// account it stays there.
 	v := s.viewerOf(r)
-	via, sub := id.Kind, ""
+	x := db.Session{AccountID: f.Account, Via: id.Kind}
 	if f.Ticket == "" && v.AccountID == f.Account && v.Via != "" {
-		via, sub = v.Via, v.sub
+		x.Via = v.Via
+		if v.sub != "" {
+			x.AsterfieldSub, x.AsterfieldSID, x.Created = v.sub, v.sid, v.began
+		}
 	}
 	if f.Ticket != "" && v.SignedIn() && v.AccountID != f.Account {
 		s.result(w, r, f, codeLinked, nil)
 		return
 	}
-	if err := s.rotate(ctx, w, r, f.Account, via, sub); err != nil {
+	if err := s.rotate(ctx, w, r, x); err != nil {
 		s.result(w, r, f, codeFailed, err)
 		return
 	}
@@ -416,9 +437,10 @@ func (s *Service) finishLink(w http.ResponseWriter, r *http.Request, f flow, id 
 	s.result(w, r, f, code, nil)
 }
 
-// rotate ends the browser's session, if it has one, and starts a new one
-// for the account: the token after a sign-in or a link is always new.
-func (s *Service) rotate(ctx context.Context, w http.ResponseWriter, r *http.Request, accountID, via, sub string) error {
+// rotate ends the browser's session, if it has one, and starts x instead: the
+// token after a sign-in or a link is always new. x begins now unless it says
+// when.
+func (s *Service) rotate(ctx context.Context, w http.ResponseWriter, r *http.Request, x db.Session) error {
 	if h, ok := sessionHash(r); ok {
 		if err := s.cfg.Store.DeleteSession(ctx, h); err != nil {
 			return err
@@ -428,11 +450,14 @@ func (s *Service) rotate(ctx context.Context, w http.ResponseWriter, r *http.Req
 	s.sweep(ctx)
 	now := s.now()
 	token := newToken()
-	expires := now.Add(SessionLife)
-	if err := s.cfg.Store.CreateSession(ctx, db.Session{Hash: hashToken(token), AccountID: accountID, Via: via, AsterfieldSub: sub, Created: now, Expires: expires}); err != nil {
+	x.Hash, x.Expires = hashToken(token), now.Add(SessionLife)
+	if x.Created.IsZero() {
+		x.Created = now
+	}
+	if err := s.cfg.Store.CreateSession(ctx, x); err != nil {
 		return err
 	}
-	s.setSession(w, token, expires)
+	s.setSession(w, token, x.Expires)
 	return nil
 }
 
@@ -473,9 +498,7 @@ func (s *Service) logout(w http.ResponseWriter, r *http.Request) {
 		}
 		s.forget(h)
 	}
-	clearCookie(w, SessionCookie)
-	s.markOut(w)
-	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	s.signedOut(w, r)
 }
 
 func (s *Service) logoutAll(w http.ResponseWriter, r *http.Request) {
@@ -500,9 +523,7 @@ func (s *Service) logoutAll(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.forgetAccount(v.AccountID)
-	clearCookie(w, SessionCookie)
-	s.markOut(w)
-	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	s.signedOut(w, r)
 }
 
 // miniApp is the Telegram user of a Mini App request, verified.
@@ -814,10 +835,6 @@ func (s *Service) unlink(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "bad_request")
 		return
 	}
-	if s.cfg.Asterfield != nil {
-		writeError(w, http.StatusConflict, codeMoved)
-		return
-	}
 	kind := r.PathValue("provider")
 	if kind != db.KindTelegram && kind != db.KindGoogle {
 		writeError(w, http.StatusNotFound, "not_linked")
@@ -838,6 +855,22 @@ func (s *Service) unlink(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
+	v := s.viewerOf(r)
+	if s.cfg.Asterfield != nil {
+		// What the person has in the Asterfield account is removed there, or
+		// it would be back with the next sign-in. What it does not know of,
+		// linked here before or brought by somebody else, goes here.
+		has, err := s.cfg.Store.AsterfieldHas(ctx, accID, kind, v.sub)
+		if err != nil {
+			s.log.Error("unlink", "error", errClass(err))
+			writeError(w, http.StatusInternalServerError, "internal")
+			return
+		}
+		if has {
+			writeError(w, http.StatusConflict, codeMoved)
+			return
+		}
+	}
 	switch err := s.cfg.Store.Unlink(ctx, accID, kind); {
 	case errors.Is(err, db.ErrLastIdentity):
 		writeError(w, http.StatusConflict, "last_identity")
@@ -851,13 +884,13 @@ func (s *Service) unlink(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Unlink ended the sessions the sign-in opened, and the tickets.
-	s.forgetAccount(accID)
-	if !fromApp {
+	s.forgetAll()
+	if !fromApp && (s.cfg.Asterfield == nil || v.Via == kind) {
 		other := db.KindGoogle
 		if kind == db.KindGoogle {
 			other = db.KindTelegram
 		}
-		if err := s.rotate(ctx, w, r, accID, other, ""); err != nil {
+		if err := s.rotate(ctx, w, r, db.Session{AccountID: accID, Via: other}); err != nil {
 			s.log.Error("unlink", "error", errClass(err))
 		}
 	}
@@ -897,6 +930,7 @@ func (s *Service) deleteAccount(w http.ResponseWriter, r *http.Request) {
 	if !fromApp {
 		clearCookie(w, SessionCookie)
 		ClearGuest(w)
+		setHint(w, "")
 		s.markOut(w)
 	}
 	s.log.Info("delete account", "result", codeOK)

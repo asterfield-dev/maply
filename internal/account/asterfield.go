@@ -35,6 +35,16 @@ const (
 	// may still be signed in in it, and would let the next person at a shared
 	// computer straight in: after a sign-out it is told to ask again.
 	OutCookie = "__Host-maply_out"
+	// HintCookie is the ID token the browser's session began with. The
+	// Asterfield account signs a browser out for a service that shows it one
+	// of that browser. It stays in the browser, with the name in it, and goes
+	// nowhere but to the two addresses of a sign-out, so it cannot have the
+	// prefix of the others.
+	HintCookie = "__Secure-maply_hint"
+	hintPath   = "/auth/logout"
+	// maxHint is what a browser takes in a cookie, its name and the rest of
+	// the line counted.
+	maxHint = 3800
 	// codeMoved is a request about sign-ins that live in the Asterfield
 	// account now, from a page opened before.
 	codeMoved = "moved"
@@ -44,6 +54,7 @@ const (
 type AsterfieldProvider interface {
 	Provider
 	VerifyEvent(ctx context.Context, raw string) (*oidc.Event, error)
+	EndSessionURL(ctx context.Context, hint, back string) (string, error)
 }
 
 // Asterfield is the Asterfield account's sign-in for the site at appURL. It
@@ -125,7 +136,12 @@ func (s *Service) finishAsterfield(w http.ResponseWriter, r *http.Request, f flo
 		return
 	}
 	guest := GuestID(r)
-	acc, res, err := s.cfg.Store.SignInAsterfield(ctx, p, guest, s.rules())
+	acc, res, err := s.cfg.Store.SignInAsterfield(ctx, db.AsterfieldSignIn{AsterfieldPerson: p, SID: tok.SID, At: tok.At}, guest, s.rules())
+	if errors.Is(err, db.ErrSignedOut) {
+		// They signed out of everything while this was on its way.
+		s.result(w, r, f, codeExpired, err)
+		return
+	}
 	if err != nil {
 		s.result(w, r, f, codeFailed, err)
 		return
@@ -136,7 +152,47 @@ func (s *Service) finishAsterfield(w http.ResponseWriter, r *http.Request, f flo
 	if res.Merged {
 		code = codeMerged
 	}
-	s.signedIn(w, r, f, acc, res.Created, guest, db.ViaAsterfield, p.Sub, code)
+	setHint(w, tok.Raw)
+	s.signedIn(w, r, f, db.Session{AccountID: acc.ID, Via: db.ViaAsterfield, AsterfieldSub: p.Sub, AsterfieldSID: tok.SID, Created: tok.At},
+		res.Created, guest, code)
+}
+
+func setHint(w http.ResponseWriter, token string) {
+	c := &http.Cookie{Name: HintCookie, Value: token, Path: hintPath, MaxAge: int(SessionLife.Seconds()), HttpOnly: true, Secure: true, SameSite: http.SameSiteStrictMode}
+	if token == "" || len(token) > maxHint {
+		c.Value, c.MaxAge = "", -1
+	}
+	http.SetCookie(w, c)
+}
+
+// signedOut answers a sign-out that is done. A browser that came through the
+// Asterfield account is signed in there too, and the next person at it would
+// be let in without a question: `to` is where the page sends it, to be signed
+// out there and come back. When the account is away, or there is nothing to
+// show it, `open` is the account's page: it is still open in this browser, and
+// the person is told so.
+func (s *Service) signedOut(w http.ResponseWriter, r *http.Request) {
+	out := struct {
+		OK   bool   `json:"ok"`
+		To   string `json:"to,omitempty"`
+		Open string `json:"open,omitempty"`
+	}{OK: true}
+	hint, err := r.Cookie(HintCookie)
+	if s.cfg.Asterfield != nil && (err == nil || s.viewerOf(r).Via == db.ViaAsterfield) {
+		out.Open = s.accountPage()
+		if err == nil {
+			to, err := s.cfg.Asterfield.EndSessionURL(r.Context(), hint.Value, s.cfg.AppURL)
+			if err == nil {
+				out.To, out.Open = to, ""
+			} else {
+				s.log.Warn("sign out", "result", codeUnavailable, "error", errClass(err))
+			}
+		}
+	}
+	clearCookie(w, SessionCookie)
+	setHint(w, "")
+	s.markOut(w)
+	writeJSON(w, http.StatusOK, out)
 }
 
 // events takes what the Asterfield account says of a person outside of a
@@ -150,12 +206,14 @@ func (s *Service) events(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, codeUnavailable)
 		return
 	}
-	if !s.eventLimit.allow(clientIP(r)) {
+	from := clientIP(r)
+	if s.badEvents.full(from) {
 		writeError(w, http.StatusTooManyRequests, codeRateLimited)
 		return
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 16<<10)
 	if err := r.ParseForm(); err != nil || r.PostForm.Get("logout_token") == "" {
+		s.badEvents.allow(from)
 		writeError(w, http.StatusBadRequest, "invalid_request")
 		return
 	}
@@ -168,6 +226,7 @@ func (s *Service) events(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusServiceUnavailable, codeUnavailable)
 			return
 		}
+		s.badEvents.allow(from)
 		writeError(w, http.StatusBadRequest, "invalid_request")
 		return
 	}
@@ -183,6 +242,7 @@ func (s *Service) events(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
+	s.sweep(ctx)
 	fresh, err := s.cfg.Store.ApplyAsterfield(ctx, ev, s.rules())
 	if err != nil {
 		s.log.Error("asterfield event", "event", string(ev.Kind), "error", errClass(err))
@@ -198,11 +258,21 @@ func (s *Service) events(w http.ResponseWriter, r *http.Request) {
 // asterfieldEvent reads a verified event; its Kind is empty for one maply
 // does not know.
 func asterfieldEvent(got *oidc.Event) (db.AsterfieldEvent, error) {
-	ev := db.AsterfieldEvent{ID: got.ID, Person: db.AsterfieldPerson{Sub: got.Subject}}
+	ev := db.AsterfieldEvent{ID: got.ID, SID: got.SID, At: got.At, Person: db.AsterfieldPerson{Sub: got.Subject}}
 	bad := errors.New("an event with an unreadable body")
 	switch got.Type {
 	case EventSignOut:
+		// maply was disconnected there, which ends more than the sessions.
+		var b struct {
+			Disconnected bool `json:"disconnected"`
+		}
+		if json.Unmarshal(got.Body, &b) != nil {
+			return ev, bad
+		}
 		ev.Kind = db.AsterfieldSignOut
+		if b.Disconnected {
+			ev.Kind = db.AsterfieldDisconnected
+		}
 	case EventDeleted:
 		ev.Kind = db.AsterfieldDeleted
 	case EventMerged:

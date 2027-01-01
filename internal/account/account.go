@@ -10,6 +10,8 @@
 //   - A session is 256 random bits in the `__Host-maply_session` cookie; the
 //     database keeps only their SHA-256. It lasts 90 days from the sign-in and
 //     is not extended. Every sign-in and every link starts a new one.
+//   - Every session that came of the Asterfield account ends with a sign-out
+//     there, and a sign-out here goes on to there (asterfield.go).
 //   - What a sign-in needs between the two legs (provider, state, nonce, PKCE
 //     verifier, where to go back, and for a link the account and the session
 //     it started in) is in the `__Host-maply_oauth` cookie for ten minutes,
@@ -81,8 +83,9 @@ type Store interface {
 	Link(ctx context.Context, accountID string, id db.Identity, rules db.Rules) (db.LinkResult, error)
 	LinkOnly(ctx context.Context, accountID string, id db.Identity, rules db.Rules) (db.LinkResult, error)
 	Unlink(ctx context.Context, accountID, kind string) error
-	SignInAsterfield(ctx context.Context, p db.AsterfieldPerson, guest string, rules db.Rules) (db.Account, db.AsterfieldResult, error)
+	SignInAsterfield(ctx context.Context, in db.AsterfieldSignIn, guest string, rules db.Rules) (db.Account, db.AsterfieldResult, error)
 	ApplyAsterfield(ctx context.Context, ev db.AsterfieldEvent, rules db.Rules) (fresh bool, err error)
+	AsterfieldHas(ctx context.Context, accountID, kind, sub string) (bool, error)
 	AdoptGuest(ctx context.Context, accountID, guest string, rules db.Rules) (int, error)
 	DeleteAccount(ctx context.Context, accountID, guest string) error
 	AccountOf(ctx context.Context, id db.Identity) (db.Account, bool, error)
@@ -163,7 +166,14 @@ type Service struct {
 	authLimit   *limiter
 	ticketLimit *limiter
 	acctLimit   *limiter
-	eventLimit  *limiter
+	// codeLimit is over everybody, for the codes taken to a provider, and
+	// badCodes by network, for those it refused.
+	codeLimit *limiter
+	badCodes  *limiter
+	// badEvents is by network, for events that are not the Asterfield
+	// account's: somebody's loop does not hold up a sign-out.
+	badEvents *limiter
+	returned  *spent
 }
 
 type cached struct {
@@ -183,9 +193,12 @@ func New(cfg Config) *Service {
 	s.authLimit = newLimiter(20, time.Minute, s.now)
 	s.ticketLimit = newLimiter(5, time.Minute, s.now)
 	s.acctLimit = newLimiter(10, time.Minute, s.now)
-	// The Asterfield account sends from one address for everybody. Checking a
-	// token is cheap, and one with an unknown key makes maply ask for the keys.
-	s.eventLimit = newLimiter(300, time.Minute, s.now)
+	s.codeLimit = newLimiter(300, time.Minute, s.now)
+	s.badCodes = newLimiter(5, time.Minute, s.now)
+	// Checking a token is cheap, but one with an unknown key makes maply ask
+	// for the keys.
+	s.badEvents = newLimiter(60, time.Minute, s.now)
+	s.returned = newSpent(FlowLife, s.now)
 	return s
 }
 
@@ -280,8 +293,10 @@ type Viewer struct {
 	// account has Google.
 	hash   [32]byte
 	google bool
-	// sub is whose Asterfield sign-in the session came of.
-	sub string
+	// sub is whose Asterfield sign-in the session came of, sid the browser's
+	// session there and began when it was.
+	sub, sid string
+	began    time.Time
 }
 
 // SignedIn reports whether the viewer has an account.
@@ -336,7 +351,8 @@ func (s *Service) viewer(r *http.Request) (Viewer, error) {
 		}
 		if found {
 			return Viewer{AccountID: sa.AccountID, TelegramUserID: sa.Account.TelegramUserID, Player: sa.Account.Player,
-				Via: sa.Via, hash: hash, google: sa.Account.Has(db.KindGoogle), sub: sa.AsterfieldSub}, nil
+				Via: sa.Via, hash: hash, google: sa.Account.Has(db.KindGoogle),
+				sub: sa.AsterfieldSub, sid: sa.AsterfieldSID, began: sa.Created}, nil
 		}
 	}
 	guest := GuestID(r)
@@ -467,6 +483,8 @@ func errClass(err error) string {
 		return "sqlstate " + pe.Code
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
 		return "context"
+	case errors.Is(err, db.ErrSignedOut):
+		return "signed out since"
 	case errors.Is(err, db.ErrNoAccount):
 		return "no account"
 	}

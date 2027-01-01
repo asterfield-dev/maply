@@ -1,0 +1,229 @@
+// SPDX-License-Identifier: Apache-2.0
+//go:build integration
+
+package account_test
+
+import (
+	"fmt"
+	"net/http"
+	"net/url"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/asterfield-dev/maply/internal/account"
+	"github.com/asterfield-dev/maply/internal/oidc/oidctest"
+)
+
+var out = map[string]any{account.EventSignOut: map[string]any{}}
+
+// One browser signed out there is one browser out here.
+func TestASignOutOfOneBrowser(t *testing.T) {
+	s := setup(t)
+	s.on()
+	phone, laptop := astAnya, astAnya
+	phone.SID, laptop.SID = "sid-phone", "sid-laptop"
+	a, b := s.in(phone), s.in(laptop)
+	token := func(jti, sid string) string {
+		return s.asterfield.EventToken("ast-anya", jti, out, func(c map[string]any) { c["sid"] = sid })
+	}
+	if status := s.event(token("o-phone", "sid-phone")); status != http.StatusNoContent || a.me() != nil || b.me() == nil {
+		t.Fatalf("= %d, the phone %v, the laptop %v", status, a.me(), b.me())
+	}
+	if status := s.event(token("o-tablet", "sid-tablet")); status != http.StatusNoContent || b.me() == nil {
+		t.Fatalf("a browser maply never saw = %d", status)
+	}
+	s.asterfield.SignInAs(phone)
+	if code := a.open(startURL("asterfield")); code != "expired" || a.me() != nil {
+		t.Fatalf("a sign-in from before the sign-out = %q", code)
+	}
+}
+
+// The sign-out comes while a sign-in is on its way: the code is traded and
+// the session is not written yet, or the ID token is from before it.
+func TestASignInOvertakenByASignOut(t *testing.T) {
+	s := setup(t)
+	s.on()
+	s.asterfield.SignInAs(astAnya)
+	b := s.browser()
+	back := b.begin("asterfield")
+	s.asterfield.Edit(func(map[string]any) {
+		// The token is being made: everything after this is later.
+		go s.event(s.asterfield.EventToken("ast-anya", "o-race", out, nil))
+	})
+	code := b.open(back.String())
+	s.asterfield.Edit(nil)
+	for i := 0; s.countOf(`SELECT count(*) FROM maply.asterfield_event`) == 0; i++ {
+		if time.Sleep(20 * time.Millisecond); i > 200 {
+			t.Fatal("the event did not come")
+		}
+	}
+	if code != "ok" && code != "expired" || b.me() != nil || s.countOf(`SELECT count(*) FROM maply.session`) != 0 {
+		t.Fatalf("the sign-in = %q, and the browser is %v", code, b.me())
+	}
+	if code := b.open(startURL("asterfield")); code != "expired" {
+		t.Fatalf("in the second of the sign-out = %q", code)
+	}
+	// Begun once more it is later.
+	s.tick()
+	if code := b.open(startURL("asterfield")); code != "ok" || b.me() == nil {
+		t.Fatalf("the next sign-in = %q", code)
+	}
+}
+
+// A sign-out here is one of the Asterfield account in this browser too.
+func TestTheSignOutGoesOnToAsterfield(t *testing.T) {
+	s := setup(t)
+	s.telegram.SignInAs(anya)
+	native := s.browser()
+	native.open(startURL("telegram"))
+	s.on()
+	// A browser that never came through it has nothing there to end.
+	if status, got := native.send("POST", "/auth/logout", "{}"); status != http.StatusOK || got["to"] != nil || got["open"] != nil {
+		t.Fatalf("a browser from before = %d %v", status, got)
+	}
+
+	for _, path := range []string{"/auth/logout", "/auth/logout/all"} {
+		b := s.in(astAnya)
+		status, got := b.send("POST", path, "{}")
+		to, _ := got["to"].(string)
+		if status != http.StatusOK || !strings.HasPrefix(to, s.asterfield.Issuer+"/end_session?") || got["open"] != nil || b.me() != nil {
+			t.Fatalf("%s = %d %v", path, status, got)
+		}
+		b.open(to)
+		q := s.asterfield.LastSignOut()
+		if q.Get("post_logout_redirect_uri") != s.srv.URL || strings.Count(q.Get("id_token_hint"), ".") != 2 {
+			t.Fatalf("%s: the account is asked with %v", path, q)
+		}
+		// Once more there is nothing to show it.
+		if _, got := b.send("POST", "/auth/logout", "{}"); got["to"] != nil || got["open"] != nil {
+			t.Fatalf("%s, and again = %v", path, got)
+		}
+		s.tick()
+	}
+
+	// The account is away: out of maply all the same, and it is said that the
+	// account is open. So it is for a token no cookie takes.
+	page := s.asterfield.Issuer + "/account"
+	b := s.in(astAnya)
+	s.asterfield.Down(true)
+	if status, got := b.send("POST", "/auth/logout", "{}"); status != http.StatusOK || got["open"] != page || got["to"] != nil || b.me() != nil {
+		t.Fatalf("with the account away = %d %v", status, got)
+	}
+	s.asterfield.Down(false)
+	long := astAnya
+	long.Name = strings.Repeat("я", 2000)
+	b = s.in(long)
+	if status, got := b.send("POST", "/auth/logout", "{}"); status != http.StatusOK || got["open"] != page || got["to"] != nil || b.me() != nil {
+		t.Fatalf("with a long token = %d %v", status, got)
+	}
+	// Whatever became of it there, the next sign-in asks who it is.
+	b.open(startURL("asterfield"))
+	if q := s.asterfield.LastAuthRequest(); q.Get("prompt") != "login" {
+		t.Fatalf("the request after a sign-out = %v", q)
+	}
+	if logs := s.logs.String(); strings.Contains(logs, "eyJ") {
+		t.Fatalf("the log carries a token:\n%s", logs)
+	}
+}
+
+// A begun sign-in is good for one return, and made-up codes are not for the
+// provider to sort out.
+func TestABegunSignInComesBackOnce(t *testing.T) {
+	s := setup(t)
+	s.on()
+	s.asterfield.SignInAs(astAnya)
+	from := func(ip string) []string { return []string{"CF-Connecting-IP", ip} }
+	get := func(b *browser, to, ip string) string {
+		t.Helper()
+		req, _ := http.NewRequest("GET", to, nil)
+		if h := from(ip); ip != "" {
+			req.Header.Set(h[0], h[1])
+		}
+		b.stop()
+		defer func() { b.c.CheckRedirect = nil }()
+		resp, err := b.c.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		u, _ := url.Parse(resp.Header.Get("Location"))
+		return u.Query().Get("auth")
+	}
+
+	// Somebody keeps the cookie of one sign-in and brings it from everywhere.
+	b := s.browser()
+	back := b.begin("asterfield")
+	kept := b.cookie(account.FlowCookie)
+	for i := range 60 {
+		c := s.browser()
+		c.setCookie(account.FlowCookie, kept)
+		want := "expired"
+		if i == 0 {
+			want = "failed"
+		}
+		if code := get(c, with(back, "code", fmt.Sprintf("junk-%d", i)), fmt.Sprintf("198.51.100.%d", i+1)); code != want {
+			t.Fatalf("return %d = %q, want %q", i, code, want)
+		}
+	}
+	if n := s.asterfield.TokenRequests(); n != 1 {
+		t.Fatalf("one sign-in asked the account %d times", n)
+	}
+	if code := get(b, back.String(), "198.51.100.200"); code != "expired" {
+		t.Fatalf("the sign-in itself, after that = %q", code)
+	}
+
+	// One sign-in for each code, all from one network: it is stopped, and
+	// nobody else is.
+	refused := 0
+	for range 9 {
+		c := s.browser()
+		if get(c, with(c.begin("asterfield"), "code", "junk"), "203.0.113.7") == "rate_limited" {
+			refused++
+		}
+	}
+	if n := s.asterfield.TokenRequests(); refused != 4 || n != 6 {
+		t.Fatalf("%d of nine are refused, and the account was asked %d times", refused, n)
+	}
+	s.move(time.Minute)
+	if code := s.browser().open(startURL("asterfield")); code != "ok" {
+		t.Fatalf("somebody honest = %q", code)
+	}
+}
+
+// Somebody's loop of made-up events does not hold up a sign-out: only what
+// is not the account's counts, and the account's own has no limit.
+func TestALoopOfEventsHoldsUpNobody(t *testing.T) {
+	s := setup(t)
+	s.on()
+	b := s.in(astAnya)
+	post := func(ip, token string) int {
+		t.Helper()
+		req, _ := http.NewRequest("POST", s.srv.URL+"/auth/asterfield/events", strings.NewReader(url.Values{"logout_token": {token}}.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		req.Header.Set("CF-Connecting-IP", ip)
+		resp, err := s.srv.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		return resp.StatusCode
+	}
+	bad := s.asterfield.EventTokenAs("logout+jwt", oidctest.OtherKey(), "ast-anya", "l-bad", out)
+	got := map[int]int{}
+	for range 70 {
+		got[post("198.51.100.9", bad)]++
+	}
+	if got[http.StatusBadRequest] != 60 || got[http.StatusTooManyRequests] != 10 {
+		t.Fatalf("the loop = %v", got)
+	}
+	// The account has more to tell in this minute than any limit had room for.
+	for i := range 320 {
+		if status := post("192.0.2.1", s.asterfield.EventToken("ast-nobody", fmt.Sprintf("l-%d", i), out, nil)); status != http.StatusNoContent {
+			t.Fatalf("event %d of the account = %d", i, status)
+		}
+	}
+	if status := post("192.0.2.1", s.asterfield.EventToken("ast-anya", "l-out", out, nil)); status != http.StatusNoContent || b.me() != nil {
+		t.Fatalf("the sign-out = %d", status)
+	}
+}
