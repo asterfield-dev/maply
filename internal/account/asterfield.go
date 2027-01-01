@@ -206,15 +206,18 @@ func (s *Service) events(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, codeUnavailable)
 		return
 	}
-	from := clientIP(r)
-	if s.badEvents.full(from) {
-		writeError(w, http.StatusTooManyRequests, codeRateLimited)
-		return
+	// What is refused is counted and nothing else, after it was looked at: a
+	// good one is taken whatever came before it from the same network.
+	refuse := func() {
+		if !s.badEvents.allow(clientIP(r)) {
+			writeError(w, http.StatusTooManyRequests, codeRateLimited)
+			return
+		}
+		writeError(w, http.StatusBadRequest, "invalid_request")
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 16<<10)
 	if err := r.ParseForm(); err != nil || r.PostForm.Get("logout_token") == "" {
-		s.badEvents.allow(from)
-		writeError(w, http.StatusBadRequest, "invalid_request")
+		refuse()
 		return
 	}
 	ctx := r.Context()
@@ -226,8 +229,7 @@ func (s *Service) events(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusServiceUnavailable, codeUnavailable)
 			return
 		}
-		s.badEvents.allow(from)
-		writeError(w, http.StatusBadRequest, "invalid_request")
+		refuse()
 		return
 	}
 	ev, err := asterfieldEvent(got)

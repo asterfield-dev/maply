@@ -136,7 +136,7 @@ func (p *Provider) discover(ctx context.Context) (*discovered, error) {
 		// The discovery document may list algorithms this verifier would
 		// take; the list is cut to RS256, which both providers sign with.
 		// The context only carries the HTTP client for the key set.
-		verifier: prov.VerifierContext(gooidc.ClientContext(context.Background(), p.http), &gooidc.Config{
+		verifier: prov.VerifierContext(gooidc.ClientContext(context.Background(), keysClient(p.http, p.now)), &gooidc.Config{
 			ClientID:             p.cfg.ClientID,
 			SupportedSigningAlgs: []string{gooidc.RS256},
 			Now:                  p.now,

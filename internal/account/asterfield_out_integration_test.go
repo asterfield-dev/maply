@@ -301,6 +301,11 @@ func TestALoopOfEventsHoldsUpNobody(t *testing.T) {
 	if got[http.StatusBadRequest] != 60 || got[http.StatusTooManyRequests] != 10 {
 		t.Fatalf("the loop = %v", got)
 	}
+	// One of the account is heard from there too: whoever sends the others can
+	// be in the same network.
+	if status := post("198.51.100.9", s.asterfield.EventToken("ast-nobody", "l-same", out, nil)); status != http.StatusNoContent {
+		t.Fatalf("an event of the account after the loop = %d", status)
+	}
 	// The account has more to tell in this minute than any limit had room for.
 	for i := range 320 {
 		if status := post("192.0.2.1", s.asterfield.EventToken("ast-nobody", fmt.Sprintf("l-%d", i), out, nil)); status != http.StatusNoContent {

@@ -248,7 +248,9 @@ setting away for longer than seven days, what happened meanwhile is lost: who
 signed out everywhere then is still signed in here.
 
 Only tokens that are refused count against the limit, 60 a minute for one
-network. Nobody's good events wait because of somebody else's.
+network, and more of them get 429. A good event is taken whatever else came
+from its network. A token with a key maply does not know makes it fetch the
+account's keys again, once in two seconds at most.
 
 ### Limits on a sign-in
 
