@@ -10,9 +10,9 @@ works as before. The product side is in
 With `ASTERFIELD_ISSUER` set the site has one way in instead, the
 [Asterfield account](#6-the-asterfield-account), and people connect Telegram
 and Google there. Keep the four keys below in `.env` all the same: they are
-the way back. Both clients were registered for `maply.ws04.cc`, and while the
-Asterfield account is the way in neither needs the new address. Before
-`ASTERFIELD_ISSUER` is taken away there, add it as sections 1 and 2 say.
+the way back. Both clients were registered for `maply.ws04.cc`. Add the new
+address to them before maply moves there, as sections 1 and 2 say: without it
+their buttons lead to an error on the day `ASTERFIELD_ISSUER` has to go.
 
 The addresses below are for production, `APP_URL=https://maply.asterfield.dev`.
 A test bot on another address registers its own.
@@ -124,6 +124,9 @@ phone number.
    events' address `https://maply.asterfield.dev/auth/asterfield/events`. Its
    `url` is `APP_URL`: after a sign-out the account sends nobody anywhere else. Its
    secret is made on the account's side.
+   `curl 'https://account.asterfield.dev/oauth/authorize?client_id=maply'` tells
+   whether the account has it: "This is not an address of the service." is yes,
+   "No service of ours is called this." is no.
 2. Add to maply's `.env`:
 
    ```sh
@@ -141,7 +144,8 @@ phone number.
 To go back, take `ASTERFIELD_ISSUER` away and restart; the other lines may
 stay. The two buttons are back, everybody keeps their account, and nobody is
 signed out. An account whose second Google came from the Asterfield account
-opens with either Google then.
+opens with either Google then. The two buttons work at the addresses their
+clients are registered for, and nowhere else.
 
 ### What changes for people
 
@@ -311,7 +315,14 @@ not an event gets 400. An event with a good signature that maply does not know
 gets 204, and nothing happens. 503 means "later": the account's keys could not
 be read, the database is away, or `ASTERFIELD_ISSUER` is not set. So with the
 setting away for longer than seven days, what happened meanwhile is lost: who
-signed out everywhere then is still signed in here.
+signed out everywhere then is still signed in here. Before the setting comes
+back after such a time, or when it is taken away for good, end every session
+that could be one of them:
+
+```sql
+-- whoever has an Asterfield account, in all their browsers
+DELETE FROM maply.session s USING maply.asterfield_link l WHERE s.account_id = l.account_id;
+```
 
 Only tokens that are refused count against the limit, 60 a minute for one
 network, and more of them get 429. A good event is taken whatever else came
@@ -329,8 +340,8 @@ most, and then the sign-in is "unavailable".
 
 ### When the account's server is down
 
-Nobody signs in anew: the button comes back with "Sign-in is unavailable right
-now". The site opens for everybody: nobody is sent to an account that does not
+Nobody signs in anew: the button asks the account first, for two seconds at
+most, and comes back with "Sign-in is unavailable right now". The site opens for everybody: nobody is sent to an account that does not
 answer. Everybody signed in plays on, as maply asks the account nothing between
 sign-ins. Events wait on the account's side.
 

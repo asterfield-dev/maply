@@ -207,7 +207,7 @@ func New(cfg Config) *Service {
 	// for the keys.
 	s.badEvents = newLimiter(60, time.Minute, s.now)
 	s.returned = newSpent(FlowLife, s.now)
-	s.ready = once{wait: readyWait, keep: readyFor, now: time.Now, get: func(ctx context.Context) bool {
+	s.ready = once{wait: readyWait, keep: readyFor, now: s.now, get: func(ctx context.Context) bool {
 		err := s.cfg.Asterfield.Ready(ctx)
 		if err != nil {
 			s.log.Warn("asterfield", "result", codeUnavailable, "error", errClass(err))

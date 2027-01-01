@@ -345,6 +345,32 @@ func TestWhoStaysAtHome(t *testing.T) {
 	}
 }
 
+// Who pressed the button hears that it is the account that is away, and stays
+// on the site: before they leave, and when it says so itself.
+func TestThePressHearsThatAsterfieldIsAway(t *testing.T) {
+	const start = "/auth/asterfield/start?return_to=/days"
+	q := newQuiet(t)
+	v := q.visitor(false)
+	for _, e := range []string{"temporarily_unavailable", "server_error"} {
+		there, err := url.Parse(v.hop(start))
+		if err != nil || !strings.HasPrefix(there.String(), q.fake.Issuer) {
+			t.Fatalf("a press leads to %s", there)
+		}
+		if got := v.hop("/auth/asterfield/callback?error=" + e + "&state=" + there.Query().Get("state")); got != "/days?auth=unavailable" {
+			t.Errorf("%s ends at %s", e, got)
+		}
+	}
+	// What the account said of itself once is kept, so only asking now tells.
+	q.fake.Down(true)
+	q.ahead.Store(int64(time.Minute))
+	if got := v.hop(start); got != "/days?auth=unavailable" {
+		t.Errorf("a press with the account away leads to %s", got)
+	}
+	if v.cookie(FlowCookie) != "" {
+		t.Error("it began all the same")
+	}
+}
+
 // Whatever a silent sign-in comes back with, but a sign-in, nobody hears of it.
 func TestNobodyHearsOfASilentError(t *testing.T) {
 	for _, e := range []string{"login_required", "interaction_required", "temporarily_unavailable", "access_denied", "server_error", "invalid_request"} {

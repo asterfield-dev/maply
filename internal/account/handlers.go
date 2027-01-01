@@ -141,7 +141,9 @@ func (s *Service) start(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p := s.provider(name)
-	if p == nil {
+	// An account that is away would show the person an error of its tunnel,
+	// with no way back. A silent one has asked already.
+	if p == nil || name == db.ViaAsterfield && !f.silent() && !s.ready.ask(r.Context()) {
 		s.result(w, r, f, codeUnavailable, nil)
 		return
 	}
@@ -260,6 +262,8 @@ func (s *Service) callback(w http.ResponseWriter, r *http.Request) {
 		case "login_required", "interaction_required":
 			// Only a silent one hears this: there is something to ask.
 			code = codeAsks
+		case "temporarily_unavailable", "server_error":
+			code = codeUnavailable
 		}
 		s.result(w, r, f, code, nil)
 		return

@@ -109,6 +109,7 @@ func TestAskedByTheOldName(t *testing.T) {
 	const old, now = "maply.old.test", "maply.test"
 	token := strings.Repeat("a", 43)
 	fake := oidctest.Start(t, "maply", "secret", false)
+	fake.Asterfield = true
 	accounts := account.New(account.Config{Store: &routeStore{session: sha256.Sum256([]byte(token))}, Key: []byte("k"), AppURL: "https://" + now + "/"})
 	accounts.SetAsterfield(account.Asterfield(fake.Issuer, "https://"+now+"/", "maply", "secret"), fake.Issuer)
 	app, err := web.HandlerWithMeta("https://"+now+"/", nil, accounts.Silent)

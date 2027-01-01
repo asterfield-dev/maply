@@ -247,8 +247,22 @@ without them until it is opened again.
    and `events_url`.
    *Check:* `curl -s https://account.asterfield.dev/.well-known/openid-configuration`
    names that address as `issuer`, and `https://account.asterfield.dev/healthz`
-   says 200: without it nobody is signed in by itself.
-3. **Out of the temporary rule**, before the deploy and never after it. In the
+   says 200: without it nobody is signed in, by the button or by itself.
+   `curl 'https://account.asterfield.dev/oauth/authorize?client_id=maply'` says
+   "This is not an address of the service." when the account has maply's
+   secret, and "No service of ours is called this." when it does not: then the
+   button leads to that line.
+3. **The way back**, before the deploy. maply's own sign-in is registered for
+   `maply.ws04.cc` alone, so at the new address it does not work, and if the
+   account lets maply down there would be no way in at all. Add
+   `https://maply.asterfield.dev/auth/telegram/callback` in BotFather's Web
+   Login and `https://maply.asterfield.dev/auth/google/callback` in the Google
+   client, both beside the old ones (sections 1 and 2 of
+   [`sign-in.md`](sign-in.md)).
+   *Check:* both lists name two addresses each. A wrong one is only seen once
+   `ASTERFIELD_ISSUER` is away.
+   *Back:* nothing uses them, they can stay.
+4. **Out of the temporary rule**, before the deploy and never after it. In the
    zone `asterfield.dev`, Rules, Redirect Rules, take `maply.asterfield.dev` out
    of the 302 and leave framy in it. The new release sends a browser from the
    old name to the new one, and with this rule on it would be sent back, round
@@ -261,20 +275,22 @@ without them until it is opened again.
    `.jpg`, `.png`, `.js` and `.css` by itself. A rule on `ws04.cc` that names
    maply has to be made again here, and so has the managed robots.txt, if it is
    wanted: maply has none of its own.
-   *Back:* put it into the rule again, as long as step 4 is not done.
-4. **The release.** In `/opt/stacks/maply/.env` set
+   *Back:* put it into the rule again, as long as step 5 is not done.
+5. **The release.** Not between five and six in the morning: the nightly
+   `ws04-backup` reads every table, a migration that changes one waits for it,
+   and every request waits for the migration. In `/opt/stacks/maply/.env` set
    `APP_URL=https://maply.asterfield.dev/` and the `ASTERFIELD_…` lines
    ([`sign-in.md`](sign-in.md#6-the-asterfield-account)), then deploy. A line
    with the old address there wins over the new default in the compose file.
    *Check:* `curl -s https://maply.asterfield.dev/today | grep -o '<link rel="canonical"[^>]*>'`
    names the new address, and so does the Play button of a new `/start` in the
    DM. Sign in on the site.
-   *Back:* turn the rule of step 5 off first, then put `APP_URL` back and
-   deploy. Leave maply out of the temporary rule of step 3: a browser that kept
-   a 301 of step 5 would go round in a circle with it. Without
-   `ASTERFIELD_ISSUER` the old sign-ins work at the old address only, where they
-   are registered.
-5. **The redirect**, right after the deploy: until it is on, a sign-in begun by
+   *Back:* when only the account is the trouble, take `ASTERFIELD_ISSUER` away
+   and restart: maply stays where it is, with its own two buttons (step 3).
+   When it is all of it, turn the rule of step 6 off first, then put `APP_URL`
+   back and deploy. Leave maply out of the temporary rule of step 4: a browser
+   that kept a 301 of step 6 would go round in a circle with it.
+6. **The redirect**, right after the deploy: until it is on, a sign-in begun by
    the old name ends with "expired". In the zone `ws04.cc`, Rules, Redirect
    Rules, a custom filter expression:
 
@@ -309,7 +325,7 @@ without them until it is opened again.
    address.
    *Back:* turn the rule off. Leave the new name in the tunnel, for browsers
    that kept a 301.
-6. **BotFather**, for @maplyin_bot: the address of the Mini App `play`
+7. **BotFather**, for @maplyin_bot: the address of the Mini App `play`
    (`/editapp`), and the menu button (Bot Settings, Menu Button), which maply
    does not set itself. If the main Mini App or a privacy policy is set there,
    those too. The test bot has its own.
@@ -318,19 +334,17 @@ without them until it is opened again.
    address.
    *Back:* the old address in the same places. Both work at any time, as both
    names lead to maply.
-7. **Mapillary**, whenever: the address in the application `maply` at
+8. **Mapillary**, whenever: the address in the application `maply` at
    <https://www.mapillary.com/dashboard/developers>. Only the curation scripts
    use its token, and no code sends the address.
 
 ### What needs no new address
 
-- **Web Login at BotFather and the client at Google Cloud.** With
-  `ASTERFIELD_ISSUER` set no sign-in begins with either: `/auth/telegram/start`
-  and `/auth/google/start` lead to the account, and so do the link and the
-  ticket. Leave both as they are, with the old address and their keys in `.env`.
-  Only to take `ASTERFIELD_ISSUER` away and stay at the new address they need it
-  first: sections 1 and 2 of [`sign-in.md`](sign-in.md).
-- **Search Console and Google's brand verification** belong to that client.
+- **Search Console and Google's brand verification** of maply's own Google
+  client. With `ASTERFIELD_ISSUER` set no sign-in begins with it or with Web
+  Login: `/auth/telegram/start` and `/auth/google/start` lead to the account,
+  and so do the link and the ticket. Their keys stay in `.env`, for the way
+  back (step 3).
 - **`/setdomain` at BotFather.** It is for the old login widget and `login_url`
   buttons. maply has neither.
 - **The result card.** Its browser asks `http://maply-bot:8080`.
