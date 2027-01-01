@@ -87,7 +87,16 @@ func (s *Service) siteHost(r *http.Request) string {
 // speaks, else English.
 func (s *Service) Privacy() http.Handler {
 	return s.textPage("/privacy", "acct.privacy.title", "acct.privacy.intro", "acct.privacy.back", "/",
-		"keep", "use", "google", "see", "not", "delete", "who")
+		"keep", "use", s.byAsterfield("google", "asterfield"), "see", "not", "delete", "who")
+}
+
+// byAsterfield is a or, with the Asterfield account as the way in, b: what
+// the pages say of the sign-in is what this server does.
+func (s *Service) byAsterfield(a, b string) string {
+	if s.cfg.Asterfield != nil {
+		return b
+	}
+	return a
 }
 
 // About serves /about the same way: what maply is and how to play, for
@@ -100,16 +109,33 @@ func (s *Service) About() http.Handler {
 
 // The links a line of a text page may carry: "{contact}" is the owner's
 // Telegram, "{privacy}" the privacy page in the page's language. "{family}"
-// is the line at the foot of the menu (menu.js), with its links.
-func pageLine(lang, line string) template.HTML {
-	line = strings.ReplaceAll(line, "{family}", i18n.T(lang, "app.family"))
+// is the line at the foot of the menu (menu.js), with its links. Some lines
+// are of one way to sign in alone and stand in keys of their own. "{account}"
+// and "{account_privacy}" are the Asterfield account's pages.
+func (s *Service) pageLine(lang, line string) template.HTML {
+	line = strings.NewReplacer(
+		"{family}", i18n.T(lang, "app.family"),
+		"{ways}", i18n.T(lang, "acct.about."+s.byAsterfield("ways_google", "ways_asterfield")),
+		"{source}", i18n.T(lang, "acct.privacy."+s.byAsterfield("source_google", "source_asterfield")),
+		"{unlinked}", i18n.T(lang, "acct.privacy."+s.byAsterfield("unlinked_google", "unlinked_asterfield")),
+		"{changed}", i18n.T(lang, "acct.privacy."+s.byAsterfield("changed_google", "changed_asterfield")),
+		"{limited_use}", i18n.T(lang, "acct.privacy.limited_use"),
+	).Replace(line)
 	return template.HTML(strings.NewReplacer(
 		"{contact}", privacyContact,
 		"{privacy}", `<a href="/privacy?lang=`+lang+`">`+template.HTMLEscapeString(i18n.T(lang, "acct.privacy.title"))+`</a>`,
+		"{account}", pageLink(s.accountPage()),
+		"{account_privacy}", pageLink(strings.TrimRight(s.cfg.AsterfieldIssuer, "/")+"/privacy"),
 		"{asterfield}", `<a href="https://github.com/asterfield-dev" dir="ltr">Asterfield</a>`,
 		"{framy}", `<a href="https://framy.ws04.cc" dir="ltr">framy</a>`,
 		"{ranky}", `<a href="https://ranky.ws04.cc" dir="ltr">ranky</a>`,
 	).Replace(template.HTMLEscapeString(line)))
+}
+
+// pageLink is a link that reads as its own address.
+func pageLink(to string) string {
+	_, name, _ := strings.Cut(to, "://")
+	return `<a href="` + template.HTMLEscapeString(to) + `" dir="ltr">` + template.HTMLEscapeString(name) + `</a>`
 }
 
 // textPage serves one of the static pages: a title, an intro and sections
@@ -124,7 +150,7 @@ func (s *Service) textPage(path, titleKey, introKey, backKey, backHref string, s
 		for _, name := range sections {
 			var items []template.HTML
 			for _, line := range strings.Split(i18n.T(lang, prefix+"."+name, "site", site), "\n") {
-				items = append(items, pageLine(lang, line))
+				items = append(items, s.pageLine(lang, line))
 			}
 			secs = append(secs, privacySection{i18n.T(lang, prefix+"."+name+"_h"), items})
 		}

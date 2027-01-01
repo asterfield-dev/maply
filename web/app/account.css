@@ -8,7 +8,7 @@
 .acct-me { display: grid; place-items: center; width: 32px; height: 32px; }
 .acct-me .av { width: 32px; height: 32px; font: 700 18px/1 var(--display); outline: 0; }
 .acct-in:focus-visible, .acct-me:focus-visible, .acct-pop button:focus-visible, .acct-p:focus-visible, .acct-wide:focus-visible,
-.acct-row button:focus-visible, .acct-langs button:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+.acct-row button:focus-visible, .acct-row a:focus-visible, .acct-langs button:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
 
 /* The menu under the avatar. */
 .acct-pop { position: fixed; z-index: 39; top: calc(var(--top) + var(--safe-top)); inset-inline-end: calc(12px + var(--safe-end)); min-width: 220px; max-width: calc(100vw - 24px);
@@ -40,8 +40,9 @@
 .acct-row svg { width: 28px; height: 28px; }
 .acct-row b { display: block; font: 700 20px/1.1 var(--display); letter-spacing: .02em; }
 .acct-row span { display: block; color: var(--ink-soft); font-size: 15px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.acct-row button { padding: 8px 12px; border: 1px solid var(--ink-muted); font: 700 12px/1 var(--label); letter-spacing: .1em; text-transform: uppercase; color: var(--ink); }
-.acct-row button.on { background: var(--panel); color: var(--on-panel); border-color: var(--panel); }
+.acct-p .a, .acct-row .a { fill: currentColor; }
+.acct-row button, .acct-row a { padding: 8px 12px; border: 1px solid var(--ink-muted); font: 700 12px/1 var(--label); letter-spacing: .1em; text-transform: uppercase; text-decoration: none; color: var(--ink); }
+.acct-row button.on, .acct-row a.on { background: var(--panel); color: var(--on-panel); border-color: var(--panel); }
 .acct-row .off { color: var(--ink-muted); font-size: 13px; }
 .acct-wide { display: block; width: 100%; text-align: start; margin-top: 8px; padding: 12px; background: var(--field-deep); color: var(--ink); text-decoration: none; font: 500 16px/1.2 var(--text); }
 .acct-del { color: var(--speed); }

@@ -3,6 +3,8 @@
 // only follows links and posts JSON, so no provider's script runs here. A browser signed in with Telegram plays as the
 // bot's player: app.js switches SITE off and talks to /api/today and the rest with the session cookie. In the Mini App
 // there is no sign-in, only the accounts page, where Google is linked through a ticket opened in the phone's browser.
+// When ME.asterfield is set, the Asterfield account at that address is the one way in: the dialog has one button, and
+// the accounts page leads there instead of linking and unlinking.
 // The words come from the app.acct.* keys; the brands are names, the same in every language.
 const BRAND = { telegram: "Telegram", google: "Google" };
 let ME = null, ACCT = { code: "", ticket: "" };
@@ -62,6 +64,8 @@ function acctHeader() {
 const G_LOGO = '<svg class="g" viewBox="0 0 48 48" aria-hidden="true"><path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"/><path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"/><path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"/><path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"/></svg>';
 const TG_LOGO = '<svg class="t" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="12" fill="#2AABEE"/><path fill="#FFFFFF" d="M5.4 11.8l11.6-4.5c.5-.2 1 .1.8.9l-2 9.3c-.1.7-.5.8-1.1.5l-3-2.2-1.5 1.4c-.2.2-.3.3-.6.3l.2-3.1 5.6-5.1c.2-.2 0-.3-.4-.1l-6.9 4.4-3-.9c-.6-.2-.7-.6.3-.9z"/></svg>';
 
+const AST_LOGO = '<svg class="a" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="6.5" r="3.5"/><path d="M3 18c0-3.9 3.1-6.5 7-6.5s7 2.6 7 6.5z"/></svg>';
+
 let dlgFrom = null;
 function acctBox(html, label) {
   acctClose();
@@ -97,10 +101,13 @@ function acctDialog() {
     ? '<a class="acct-p acct-' + p + (p === "telegram" ? " acct-go" : "") + '" href="/auth/' + p + '/start?return_to=' + back + '">' + logo + '<span>' + esc(label) + '</span></a>'
     : '<span class="acct-p acct-' + p + ' off" aria-disabled="true">' + logo + '<span>' + esc(label) + '</span></span>';
   const none = !ME.available.telegram && !ME.available.google;
+  const ways = ME.asterfield
+    ? '<a class="acct-p acct-go" href="/auth/asterfield/start?return_to=' + back + '">' + AST_LOGO + '<span>' + esc(T("acct.sign_in")) + '</span></a>'
+    : btn("telegram", TG_LOGO) + btn("google", G_LOGO);
   acctBox('<b class="acct-h">' + esc(T("acct.dialog_title")) + '</b><p>' + esc(T("acct.dialog_text")) + '</p>' +
-    btn("telegram", TG_LOGO) + btn("google", G_LOGO) +
+    ways +
     (none ? '<p class="acct-off">' + esc(T("acct.auth.unavailable")) + '</p>' : '') +
-    '<p class="acct-note">' + esc(T("acct.dialog_note")) + '</p><a class="acct-link" href="/privacy?lang=' + LANG + '">' + esc(T("acct.privacy")) + '</a>' +
+    '<p class="acct-note">' + esc(T(ME.asterfield ? "acct.ast_note" : "acct.dialog_note")) + '</p><a class="acct-link" href="/privacy?lang=' + LANG + '">' + esc(T("acct.privacy")) + '</a>' +
     // The header has one button on the site, this one: a guest's profile, from the cookie, opens from here.
     (typeof openProfile === "function" ? '<button class="acct-link acct-prof" id="acctProf">' + esc(T("prof.guest_open")) + '</button>' : ''), T("acct.dialog_title"));
   if ($("acctProf")) $("acctProf").onclick = () => { acctClose(); Router.go("/me"); };
@@ -159,11 +166,14 @@ function drawAccounts() {
   const row = (p, logo, what) => '<div class="acct-row">' + logo + '<div><b>' + BRAND[p] + '</b><span lang="' + nameLang() + '">' + esc(what) + '</span></div>' +
     (linked[p] ? (both && !(inTg && p === "telegram") ? '<button data-unlink="' + p + '">' + esc(T("acct.unlink")) + '</button>' : '')
       : ME.available[p] ? '<button class="on" data-link="' + p + '">' + esc(T("acct.link")) + '</button>' : '<span class="off">' + esc(T("acct.auth.unavailable")) + '</span>') + '</div>';
-  let html = row("telegram", TG_LOGO, linked.telegram ? tgName(a.telegram) : T("acct.not_linked")) +
-    row("google", G_LOGO, linked.google ? T("acct.linked") : T("acct.not_linked"));
-  if (!inTg && !both && (linked.telegram || linked.google)) html +='<p class="sh-sub">' + esc(T("acct.last_one")) + '</p>';
-  if (inTg && !linked.google && ME.available.google) html += '<p class="sh-sub">' + esc(T("acct.open_browser")) + '</p>';
-  if (linked.google) html += '<p class="sh-sub">' + esc(T("acct.google_revoke")) + '</p>';
+  const note = (k) => '<p class="sh-sub">' + esc(T("acct." + k)) + '</p>';
+  const ownNotes = () => (!inTg && !both && (linked.telegram || linked.google) ? note("last_one") : "") +
+    (inTg && !linked.google && ME.available.google ? note("open_browser") : "") + (linked.google ? note("google_revoke") : "");
+  let html = ME.asterfield
+    ? '<div class="acct-row">' + AST_LOGO + '<div><b>' + esc(T("acct.asterfield")) + '</b><span lang="' + nameLang() + '">' + esc(a.telegram ? tgName(a.telegram) : T("acct.google_account")) + '</span></div>' +
+      '<a class="on" id="acctAst" href="' + esc(ME.asterfield) + '" target="_blank" rel="noopener">' + esc(T("acct.ast_open")) + '</a></div>' + note("ast_manage")
+    : row("telegram", TG_LOGO, linked.telegram ? tgName(a.telegram) : T("acct.not_linked")) +
+      row("google", G_LOGO, linked.google ? T("acct.linked") : T("acct.not_linked")) + ownNotes();
   if (!inTg && linked.telegram && TODAY && TODAY.bot) html += '<a class="acct-wide" href="https://t.me/' + encodeURIComponent(TODAY.bot) + '" target="_blank" rel="noopener">' + esc(T("acct.get_post")) + ' ' + fwd() + '</a>';
   if (!inTg) html += '<button class="acct-wide" id="acctAll">' + esc(T("acct.sign_out_all")) + '</button>';
   if (ME.account) html += '<button class="acct-wide acct-del" id="acctDel">' + esc(T("acct.delete")) + '</button>';
@@ -176,7 +186,9 @@ function drawAccounts() {
     try { await acctPost("/auth/logout/all"); } catch (e) { toast(acctText(e.message)); return; }
     location.reload();
   };
-  if ($("acctDel")) $("acctDel").onclick = () => acctAsk(T("acct.delete_confirm"), async () => {
+  // Google refuses to sign in inside Telegram, and the page is for both: it opens in the phone's browser.
+  if ($("acctAst") && inTg) $("acctAst").onclick = (e) => { e.preventDefault(); tg.openLink(ME.asterfield); };
+  if ($("acctDel")) $("acctDel").onclick = () => acctAsk(T(ME.asterfield ? "acct.ast_delete_confirm" : "acct.delete_confirm"), async () => {
     // The language names the account's seats in free games from now on: "Guest" in it.
     try { await acctPost("/api/account?lang=" + encodeURIComponent(LANG), { confirm: "delete" }, "DELETE"); } catch (e) { toast(acctText(e.message)); return; }
     try { localStorage.removeItem(NAME); localStorage.removeItem(KEPT); } catch {}
