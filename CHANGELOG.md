@@ -28,8 +28,12 @@ See [`docs/versioning.md`](docs/versioning.md) for what the numbers mean and
   Signing out of maply signs out of that account in the browser too, and
   signing out everywhere there ends every sign-in here. `/privacy` and `/about`
   say what maply gets from it, in all sixteen languages.
-- For the operator: migrations 033 and 034 add three tables and two columns
-  and drop one check, so the version before runs on the same database.
+- Whoever is signed in to another site of Asterfield is signed in to maply as
+  they open it, without a button. Answers given in that browser before are kept
+  as with the button. After signing out of maply, on this device or on every
+  device, maply waits for the button again. In Telegram nothing changes.
+- For the operator: migrations 033, 034 and 035 add three tables and three
+  columns and drop one check, so the version before runs on the same database.
   The new settings are `ASTERFIELD_ISSUER`, `ASTERFIELD_CLIENT_ID` and
   `ASTERFIELD_CLIENT_SECRET` or `ASTERFIELD_CLIENT_SECRET_FILE`. Without the
   issuer everything works as before; taking it away brings the two buttons

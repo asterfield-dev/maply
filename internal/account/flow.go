@@ -19,11 +19,19 @@ import (
 const (
 	// FlowCookie carries a sign-in between its two legs.
 	FlowCookie = "__Host-maply_oauth"
+	// SilentCookie carries one that nobody asked for (silent.go). Each has a
+	// cookie of its own, named by its state: a page that opens in another tab
+	// must not take the place of a sign-in somebody is in the middle of.
+	SilentCookie = "__Host-maply_silent_"
 	// FlowLife is how long a sign-in may take.
 	FlowLife = 10 * time.Minute
+	// silentLife is how long the cookie of a silent one stays: one that is too
+	// old to sign anybody in still says that nobody is to hear of it.
+	silentLife = time.Hour
 
-	intentLogin = "login"
-	intentLink  = "link"
+	intentLogin  = "login"
+	intentLink   = "link"
+	intentSilent = "silent"
 )
 
 // flow is a sign-in under way.
@@ -45,6 +53,27 @@ type flow struct {
 
 var errFlow = errors.New("no valid sign-in under way")
 
+// silent reports whether nobody asked for the sign-in. However it ends, the
+// person hears only that they are signed in.
+func (f flow) silent() bool { return f.Intent == intentSilent }
+
+// cookie is the name of the flow's cookie.
+func (f flow) cookie() string {
+	if f.silent() {
+		return silentCookie(f.State)
+	}
+	return FlowCookie
+}
+
+// silentCookie is the cookie of the silent sign-in with this state, empty for
+// what is no state of ours.
+func silentCookie(state string) string {
+	if !tokenShape.MatchString(state) {
+		return ""
+	}
+	return SilentCookie + state[:16]
+}
+
 // sign is the cookie's value: the flow and its HMAC, base64url, dot apart.
 func (s *Service) sign(f flow) (string, error) {
 	raw, err := json.Marshal(f)
@@ -63,13 +92,34 @@ func (s *Service) mac(body string) []byte {
 }
 
 // readFlow is the request's sign-in, checked: signed by this server, not
-// older than FlowLife.
+// older than FlowLife. A silent one comes back with the error too when it is
+// signed and too old.
 func (s *Service) readFlow(r *http.Request) (flow, error) {
+	if name := silentCookie(r.URL.Query().Get("state")); name != "" {
+		if c, err := r.Cookie(name); err == nil {
+			if f, err := s.openFlow(c.Value); f.silent() {
+				return f, err
+			}
+		}
+	}
 	c, err := r.Cookie(FlowCookie)
-	if err != nil || len(c.Value) > 4096 {
+	if err != nil {
 		return flow{}, errFlow
 	}
-	body, sig, ok := strings.Cut(c.Value, ".")
+	f, err := s.openFlow(c.Value)
+	if err != nil {
+		return flow{}, err
+	}
+	return f, nil
+}
+
+// openFlow reads the value of a flow's cookie. One that is only too old comes
+// with the error.
+func (s *Service) openFlow(value string) (flow, error) {
+	if len(value) > 4096 {
+		return flow{}, errFlow
+	}
+	body, sig, ok := strings.Cut(value, ".")
 	if !ok {
 		return flow{}, errFlow
 	}
@@ -87,7 +137,7 @@ func (s *Service) readFlow(r *http.Request) (flow, error) {
 	}
 	age := s.now().Sub(time.Unix(f.At, 0))
 	if age < -time.Minute || age > FlowLife {
-		return flow{}, errFlow
+		return f, errFlow
 	}
 	return f, nil
 }
@@ -97,8 +147,12 @@ func (s *Service) setFlow(w http.ResponseWriter, f flow) error {
 	if err != nil {
 		return err
 	}
+	life := FlowLife
+	if f.silent() {
+		life = silentLife
+	}
 	http.SetCookie(w, &http.Cookie{
-		Name: FlowCookie, Value: v, Path: "/", MaxAge: int(FlowLife.Seconds()),
+		Name: f.cookie(), Value: v, Path: "/", MaxAge: int(life.Seconds()),
 		// Lax: the provider sends the browser back with a top-level GET,
 		// which carries it.
 		HttpOnly: true, Secure: true, SameSite: http.SameSiteLaxMode,
@@ -205,9 +259,16 @@ func safeReturnTo(raw string) string {
 	}
 	// The fragment stays in the browser; the result code goes in the query.
 	u.Fragment, u.RawFragment = "", ""
-	q := u.Query()
-	q.Del("auth")
-	u.RawQuery = q.Encode()
+	var q []string
+	for _, kv := range strings.Split(u.RawQuery, "&") {
+		k, _, _ := strings.Cut(kv, "=")
+		if name, err := url.QueryUnescape(k); err != nil || name != "auth" {
+			q = append(q, kv)
+		}
+	}
+	// As it was, letter for letter, and not written anew: whoever comes back
+	// without having asked to leave is where they were.
+	u.RawQuery = strings.Join(q, "&")
 	return u.String()
 }
 
@@ -217,8 +278,9 @@ func withCode(returnTo, code string) string {
 	if err != nil {
 		return "/?auth=" + code
 	}
-	q := u.Query()
-	q.Set("auth", code)
-	u.RawQuery = q.Encode()
+	if u.RawQuery != "" {
+		u.RawQuery += "&"
+	}
+	u.RawQuery += "auth=" + code
 	return u.String()
 }

@@ -75,8 +75,9 @@ type file struct {
 }
 
 type handler struct {
-	files map[string]file
-	meta  MetaFunc
+	files  map[string]file
+	meta   MetaFunc
+	silent func(r *http.Request) bool
 	// base is the site's address without a slash at the end, or empty.
 	base string
 }
@@ -130,17 +131,18 @@ func isPage(name string) bool {
 
 // Handler serves the app at the root: "/" and every address in Pages is
 // index.html, anything else not in the embedded tree is a 404.
-func Handler() (http.Handler, error) { return HandlerWithMeta("", nil) }
+func Handler() (http.Handler, error) { return HandlerWithMeta("", nil, nil) }
 
 // HandlerWithMeta is Handler with the link previews of the pages meta knows.
 // Every page names itself by its address under appURL, whatever name it was
-// asked by; an empty appURL names nothing.
-func HandlerWithMeta(appURL string, meta MetaFunc) (http.Handler, error) {
+// asked by; an empty appURL names nothing. A page whose request is silent
+// begins with silent.js; nil is never.
+func HandlerWithMeta(appURL string, meta MetaFunc, silent func(r *http.Request) bool) (http.Handler, error) {
 	root, err := fs.Sub(embedded, "app")
 	if err != nil {
 		return nil, err
 	}
-	h := &handler{files: map[string]file{}, meta: meta, base: strings.TrimRight(appURL, "/")}
+	h := &handler{files: map[string]file{}, meta: meta, silent: silent, base: strings.TrimRight(appURL, "/")}
 	err = fs.WalkDir(root, ".", func(name string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
 			return err
@@ -190,11 +192,20 @@ func HandlerWithMeta(appURL string, meta MetaFunc) (http.Handler, error) {
 // from the root.
 var localRef = regexp.MustCompile(`(src|href)="([^":?#]+\.(?:js|css|svg|png))"`)
 
+// silentRef is the line of index.html that stands for silent.js.
+var silentRef = regexp.MustCompile(`<link rel="silent" href="([^"]+)">`)
+
 // index is index.html at page, "/" or one of Pages, with the page's own
 // address. Search engines take it for the page's one address, and ready.js
-// sends a browser there that came by a name maply had before.
-func (h *handler) index(page string) file {
+// sends a browser there that came by a name maply had before. Who is not to be
+// signed in by itself gets the page without a byte of that: nobody waits for
+// it in vain. No cache mixes the two up, as a page is asked for again each
+// time, by its ETag.
+func (h *handler) index(r *http.Request, page string) file {
 	f := h.files["/index.html"]
+	if h.silent != nil && h.silent(r) {
+		f = made(silentRef.ReplaceAll(f.data, []byte(`<script src="$1"></script>`)), f.ctype)
+	}
 	if h.base == "" {
 		return f
 	}
@@ -216,23 +227,23 @@ func (h *handler) personPage(f file, api, key string) file {
 
 // withHead is f with tags at the end of its head.
 func withHead(f file, tags string) file {
-	data := bytes.Replace(f.data, []byte("</head>"), []byte(tags+"</head>"), 1)
+	return made(bytes.Replace(f.data, []byte("</head>"), []byte(tags+"</head>"), 1), f.ctype)
+}
+
+// made is a file of data, with the ETag of it.
+func made(data []byte, ctype string) file {
 	sum := sha256.Sum256(data)
-	return file{data: data, etag: `"` + hex.EncodeToString(sum[:12]) + `"`, ctype: f.ctype}
+	return file{data: data, etag: `"` + hex.EncodeToString(sum[:12]) + `"`, ctype: ctype}
 }
 
 func (h *handler) add(name string, data []byte, immutable bool) {
-	sum := sha256.Sum256(data)
 	ctype, ok := contentTypes[path.Ext(name)]
 	if !ok {
 		ctype = "application/octet-stream"
 	}
-	h.files[name] = file{
-		data:      data,
-		etag:      `"` + hex.EncodeToString(sum[:12]) + `"`,
-		ctype:     ctype,
-		immutable: immutable,
-	}
+	f := made(data, ctype)
+	f.immutable = immutable
+	h.files[name] = f
 }
 
 // Texts is what the app reads in lang: its strings without the "app." prefix,
@@ -268,13 +279,13 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			if m.NoIndex {
 				w.Header().Set("X-Robots-Tag", "noindex, nofollow")
 			}
-			h.serve(w, r, withMeta(h.index(page), m))
+			h.serve(w, r, withMeta(h.index(r, page), m))
 			return
 		}
 	}
 	f, ok := h.files[page]
 	if page == "/" || app {
-		f, ok = h.index(page), true
+		f, ok = h.index(r, page), true
 	}
 	if !ok {
 		http.NotFound(w, r)

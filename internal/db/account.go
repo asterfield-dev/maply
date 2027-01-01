@@ -320,7 +320,9 @@ func (s *Store) absorb(ctx context.Context, tx pgx.Tx, id string, telegram int64
 	if _, err := tx.Exec(ctx, `UPDATE site_player SET account_id = $1 WHERE account_id = $2`, id, from.ID); err != nil {
 		return fmt.Errorf("absorb: move players: %w", err)
 	}
-	if _, err := tx.Exec(ctx, `UPDATE account SET player = COALESCE(player, $2::uuid) WHERE id = $1`, id, nullUUID(from.Player)); err != nil {
+	if _, err := tx.Exec(ctx, `
+		UPDATE account a SET player = COALESCE(a.player, $2::uuid), signed_out_at = GREATEST(a.signed_out_at, f.signed_out_at)
+		  FROM account f WHERE a.id = $1 AND f.id = $3`, id, nullUUID(from.Player), from.ID); err != nil {
 		return fmt.Errorf("absorb: main player: %w", err)
 	}
 	if telegram != 0 {
@@ -797,14 +799,21 @@ func (s *Store) DeleteSession(ctx context.Context, hash [32]byte) error {
 	return nil
 }
 
-// DeleteSessions ends every session of the account, or with via set only
-// those started by that sign-in, and says how many there were.
-func (s *Store) DeleteSessions(ctx context.Context, accountID, via string) (int64, error) {
-	tag, err := s.pool.Exec(ctx, `DELETE FROM session WHERE account_id = $1 AND ($2 = '' OR via = $2)`, accountID, via)
-	if err != nil {
-		return 0, fmt.Errorf("delete sessions: %w", err)
-	}
-	return tag.RowsAffected(), nil
+// SignOutEverywhere ends every session and every ticket of the account: one
+// not used yet, or a link it started, would let its holder in. at is when, for
+// the browsers that Asterfield would let in again by itself.
+func (s *Store) SignOutEverywhere(ctx context.Context, accountID string, at time.Time) error {
+	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `UPDATE account SET signed_out_at = $2 WHERE id = $1`, accountID, at); err != nil {
+			return fmt.Errorf("sign out everywhere: %w", err)
+		}
+		for _, q := range []string{`DELETE FROM session WHERE account_id = $1`, `DELETE FROM link_ticket WHERE account_id = $1`} {
+			if _, err := tx.Exec(ctx, q, accountID); err != nil {
+				return fmt.Errorf("sign out everywhere: %w", err)
+			}
+		}
+		return nil
+	})
 }
 
 // DeleteExpired removes the sessions and tickets that expired before, the ids
@@ -864,14 +873,6 @@ func (s *Store) TicketHeld(ctx context.Context, hash [32]byte, accountID string)
 		return false, fmt.Errorf("ticket: %w", err)
 	}
 	return held, nil
-}
-
-// DeleteTickets drops every ticket of the account.
-func (s *Store) DeleteTickets(ctx context.Context, accountID string) error {
-	if _, err := s.pool.Exec(ctx, `DELETE FROM link_ticket WHERE account_id = $1`, accountID); err != nil {
-		return fmt.Errorf("delete tickets: %w", err)
-	}
-	return nil
 }
 
 // UseTicket uses a live ticket once and says whose account it was for.

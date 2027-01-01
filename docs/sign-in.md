@@ -162,6 +162,47 @@ opens with either Google then.
   The account could not remove it, and it would stay a way in. What the
   account does know is removed there: here the answer is `409 moved`.
 
+### Signing in by itself
+
+Whoever is signed in to one site of Asterfield is signed in to maply when they
+open it, without a button. The contract for every service is in the account's
+`docs/design.md`, "Signing in by itself"; this is maply's side.
+
+The account marks a browser somebody is signed in to it in with the cookie
+`asterfield=1` for the domain above it. maply's server sees it, and gives a
+page with it `silent.js` as its first script, unless the browser has a session
+or signed out of maply. Everybody else gets the page as it always was, byte for
+byte: nobody waits to hear that there is nothing to do.
+
+`silent.js` goes to `/auth/asterfield/start?silent=1&return_to=…` and stays when
+
+- the page is in Telegram, or in a frame,
+- it went within the last hour (`maply.silent` in `localStorage`), or the time
+  cannot be written there: this is what keeps it from going round in a circle,
+- the address brings the result of a sign-in or a ticket, which are to be read
+  first, or is longer than `return_to` may be.
+
+The game waits while it is gone. What it loads goes on loading beside that, and
+is there from the cache after the way back.
+
+The server sends the browser on with `prompt=none`. It sends it straight back,
+when somebody is signed in, when they signed out of maply, and when
+`<issuer>/healthz` does not answer 200 within two seconds. That question goes
+out once for all who come within two seconds.
+
+- **The way back** is the same path, query and fragment. Whatever went wrong,
+  the page is as it was and nothing is said. The log has it:
+  `intent=silent result=asks` is a person the account has to ask something, and
+  nothing is wrong then.
+- **A guest's answers** are treated as after a press: a new account takes them
+  in, one that was there asks "Add N answers from this browser?".
+- **It has a cookie of its own**, `__Host-maply_silent_…`, one for each. A page
+  that opens in another tab leaves a sign-in the person is in the middle of
+  alone. It has a limit of its own too, 60 a minute for one network.
+- **A session that ended elsewhere** is found out by `/api/me` and not before.
+  The page goes then, before the game begins: who signed out on framy and in
+  again is let in here too.
+
 ### Signing out
 
 - "Sign out" and "Sign out on every device" end maply's sessions, then send
@@ -176,7 +217,12 @@ opens with either Google then.
   `/auth/logout` alone. A session from before the account has none, and its
   sign-out ends in maply.
 - After a sign-out the next sign-in asks who it is (`prompt=login`), in case
-  the browser never got to the account.
+  the browser never got to the account, and until then the page does not sign
+  anybody in by itself.
+- "Sign out on every device" holds in the other browsers, where the account
+  may still be open. maply keeps when it was (`account.signed_out_at`), and a
+  browser whose sign-in at the account is from before that (`auth_time`) is not
+  let in by itself. It is then as out as the one the button was pressed in.
 
 ### Whose account it is
 
@@ -274,7 +320,8 @@ most, and then the sign-in is "unavailable".
 ### When the account's server is down
 
 Nobody signs in anew: the button comes back with "Sign-in is unavailable right
-now". Everybody signed in plays on, as maply asks the account nothing between
+now". The site opens for everybody: nobody is sent to an account that does not
+answer. Everybody signed in plays on, as maply asks the account nothing between
 sign-ins. Events wait on the account's side.
 
 ### When the account's signing key was stolen
@@ -294,10 +341,13 @@ Start it when the account runs again. Everybody signs in once more.
 
 1. Sign in on the site. An account from before opens with its days and name.
 2. Sign out on the site, then open the account: it asks to sign in too.
-3. Sign in again, and sign out everywhere in the account: the site shows "Sign
-   in" after a reload.
-4. Remove a Google in the account. It opens nothing of yours in maply.
-5. In the Mini App, open Accounts: the button opens the account in the
+3. Sign in on framy and open the site: it says "Signed in", and no page of the
+   account was shown. Sign out of maply, sign in on framy, open the site: it
+   shows "Sign in".
+4. Sign in again, and sign out everywhere else in the account from another
+   browser: the site shows "Sign in" after a reload.
+5. Remove a Google in the account. It opens nothing of yours in maply.
+6. In the Mini App, open Accounts: the button opens the account in the
    phone's browser.
 
 On a computer, `docs/dev-stand.md` has the whole of it with made-up people.

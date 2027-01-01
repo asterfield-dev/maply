@@ -96,14 +96,13 @@ type Store interface {
 	CreateSession(ctx context.Context, s db.Session) error
 	LookupSession(ctx context.Context, hash [32]byte, now time.Time) (db.SessionAccount, bool, error)
 	DeleteSession(ctx context.Context, hash [32]byte) error
-	DeleteSessions(ctx context.Context, accountID, via string) (int64, error)
+	SignOutEverywhere(ctx context.Context, accountID string, at time.Time) error
 	DeleteExpired(ctx context.Context, before time.Time) error
 
 	CreateTicket(ctx context.Context, hash [32]byte, accountID string, now, expires time.Time) error
 	PeekTicket(ctx context.Context, hash [32]byte, now time.Time) (string, bool, error)
 	UseTicket(ctx context.Context, hash [32]byte, now time.Time) (string, bool, error)
 	TicketHeld(ctx context.Context, hash [32]byte, accountID string) (bool, error)
-	DeleteTickets(ctx context.Context, accountID string) error
 
 	// TouchPerson records a Telegram sign-in in core without a chat: Touch
 	// would make it a DM with the bot, with the morning post and a new
@@ -164,6 +163,7 @@ type Service struct {
 	handler     http.Handler
 
 	authLimit   *limiter
+	silentLimit *limiter
 	ticketLimit *limiter
 	acctLimit   *limiter
 	// badCodes is by network, for the codes a provider refused. How many are
@@ -175,6 +175,9 @@ type Service struct {
 	// account's: somebody's loop does not hold up a sign-out.
 	badEvents *limiter
 	returned  *spent
+	// ready is whether the Asterfield account answers, before anybody is sent
+	// there who did not ask for it.
+	ready once
 }
 
 type cached struct {
@@ -192,6 +195,9 @@ func New(cfg Config) *Service {
 		s.now = time.Now
 	}
 	s.authLimit = newLimiter(20, time.Minute, s.now)
+	// Apart from the other: the pages that open in one network leave its
+	// people their tries at the button.
+	s.silentLimit = newLimiter(60, time.Minute, s.now)
 	s.ticketLimit = newLimiter(5, time.Minute, s.now)
 	s.acctLimit = newLimiter(10, time.Minute, s.now)
 	s.badCodes = newLimiter(5, time.Minute, s.now)
@@ -200,6 +206,13 @@ func New(cfg Config) *Service {
 	// for the keys.
 	s.badEvents = newLimiter(60, time.Minute, s.now)
 	s.returned = newSpent(FlowLife, s.now)
+	s.ready = once{wait: readyWait, keep: readyFor, now: time.Now, get: func(ctx context.Context) bool {
+		err := s.cfg.Asterfield.Ready(ctx)
+		if err != nil {
+			s.log.Warn("asterfield", "result", codeUnavailable, "error", errClass(err))
+		}
+		return err == nil
+	}}
 	return s
 }
 
@@ -239,7 +252,7 @@ func (s *Service) Available() map[string]bool {
 
 // Handler serves the sign-in and the account:
 //
-//	GET    /auth/{provider}/start?return_to=   sign in
+//	GET    /auth/{provider}/start?return_to=   sign in; with silent=1 only if nothing is asked
 //	POST   /auth/{provider}/link               {url} to link to the session's account
 //	GET    /auth/{provider}/callback           the provider's redirect back
 //	POST   /auth/asterfield/events             what the Asterfield account tells
@@ -336,6 +349,10 @@ func (s *Service) Middleware(next http.Handler) http.Handler {
 			// Taken for a guest, a Telegram player would answer again as
 			// one: the request waits for the database instead.
 			s.log.Error("look up a session", "error", errClass(err))
+			if to, ok := s.silentBack(r); ok {
+				s.redirect(w, r, to)
+				return
+			}
 			writeError(w, http.StatusServiceUnavailable, "unavailable")
 			return
 		}
@@ -486,7 +503,7 @@ func errClass(err error) string {
 		return "context"
 	case errors.Is(err, errBusy):
 		return "too many at once"
-	case errors.Is(err, db.ErrSignedOut):
+	case errors.Is(err, db.ErrSignedOut), errors.Is(err, db.ErrStaysOut):
 		return "signed out since"
 	case errors.Is(err, db.ErrNoAccount):
 		return "no account"

@@ -244,7 +244,10 @@ func run(logger *slog.Logger, dsn, addr, places, state string, days int, fresh, 
 	}
 	game := e.API.Handler()
 	// The stand is opened by any address it listens on, so its pages name none.
-	app, err := web.HandlerWithMeta("", e.API.PageMeta)
+	// Its accounts are mounted after this.
+	app, err := web.HandlerWithMeta("", e.API.PageMeta, func(r *http.Request) bool {
+		return e.API.Accounts != nil && e.API.Accounts.Silent(r)
+	})
 	if err != nil {
 		return err
 	}

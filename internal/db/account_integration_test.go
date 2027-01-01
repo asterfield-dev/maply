@@ -437,11 +437,11 @@ func TestSessionsAndTickets(t *testing.T) {
 	if _, ok, _ := s.LookupSession(ctx, [32]byte{1}, now.Add(2*time.Hour)); ok {
 		t.Fatal("an expired session opened")
 	}
-	if n, err := s.DeleteSessions(ctx, a.ID, KindGoogle); err != nil || n != 2 {
-		t.Fatalf("sign out of Google's sessions = %d %v", n, err)
+	if err := s.DeleteSession(ctx, [32]byte{1}); err != nil {
+		t.Fatal(err)
 	}
 	if _, ok, _ := s.LookupSession(ctx, [32]byte{3}, now); !ok {
-		t.Fatal("the Telegram session went with Google's")
+		t.Fatal("another session went with the one that was ended")
 	}
 	if err := s.DeleteExpired(ctx, now.Add(2*time.Hour)); err != nil {
 		t.Fatal(err)

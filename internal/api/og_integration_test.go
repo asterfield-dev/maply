@@ -44,7 +44,7 @@ func TestADayLinkHasAPreviewOnlyOnceTheDayIsKept(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(hs.srv.ImagesDir, testImageKey), buf.Bytes(), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	app, err := web.HandlerWithMeta(hs.srv.AppURL, hs.srv.PageMeta)
+	app, err := web.HandlerWithMeta(hs.srv.AppURL, hs.srv.PageMeta, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -78,7 +78,7 @@ func TestPageMeta(t *testing.T) {
 		}
 		return Meta{Title: `maply #14 · "Bar" <b>`, Description: "a & b", URL: "https://maply.test/days/14",
 			Image: "https://maply.test/og/day/14-en.jpg", ImageW: 1200, ImageH: 630}, true
-	})
+	}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -119,7 +119,7 @@ func TestPageMeta(t *testing.T) {
 // name the page was asked by.
 func TestPublicPage(t *testing.T) {
 	get := func(appURL string) *httptest.ResponseRecorder {
-		h, err := HandlerWithMeta(appURL, nil)
+		h, err := HandlerWithMeta(appURL, nil, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -154,7 +154,7 @@ func TestPublicPage(t *testing.T) {
 func TestPagesNameTheirAddress(t *testing.T) {
 	h, err := HandlerWithMeta("https://maply.test/", func(_ *http.Request, p string) (Meta, bool) {
 		return Meta{Title: "maply #14", URL: "https://maply.test" + p}, p == "/days/14"
-	})
+	}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -173,6 +173,47 @@ func TestPagesNameTheirAddress(t *testing.T) {
 	}
 	if strings.Contains(serve(t, "/", nil).Body.String(), "canonical") {
 		t.Error("a site without an address names one")
+	}
+}
+
+// Whoever may be signed in by itself gets silent.js before any other script,
+// and everybody else the page as it is, byte for byte.
+func TestTheSilentPage(t *testing.T) {
+	ask := func(silent bool, target string) *httptest.ResponseRecorder {
+		h, err := HandlerWithMeta("https://maply.test/", func(_ *http.Request, p string) (Meta, bool) {
+			return Meta{Title: "maply #14"}, p == "/days/14"
+		}, func(*http.Request) bool { return silent })
+		if err != nil {
+			t.Fatal(err)
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, target, nil))
+		return rec
+	}
+	script := regexp.MustCompile(`<script[^>]*>`)
+	line := regexp.MustCompile(`<link rel="silent" href="(/silent\.js\?v=[0-9a-f]{24})">`)
+	for _, p := range []string{"/", "/today", "/days", "/days/14", "/top", "/me", "/play?c=K7QF", "/party/K7QF", "/p/oksana", "/u/oksana"} {
+		plain, silent := ask(false, p), ask(true, p)
+		if got := script.FindString(plain.Body.String()); !strings.Contains(got, "telegram-web-app.js") {
+			t.Errorf("GET %s begins with %s", p, got)
+		}
+		m := line.FindStringSubmatch(plain.Body.String())
+		if m == nil {
+			t.Fatalf("GET %s does not say where silent.js is", p)
+		}
+		first := script.FindStringIndex(silent.Body.String())
+		if got := silent.Body.String()[first[0]:first[1]]; got != `<script src="`+m[1]+`">` {
+			t.Errorf("GET %s of a silent page begins with %s", p, got)
+		}
+		if strings.Contains(silent.Body.String()[:first[0]], "stylesheet") {
+			t.Errorf("GET %s: a stylesheet comes before silent.js and holds it up", p)
+		}
+		if plain.Header().Get("ETag") == silent.Header().Get("ETag") || silent.Header().Get("Cache-Control") != "no-cache" {
+			t.Errorf("GET %s: a cache could take one page for the other", p)
+		}
+	}
+	if got, want := ask(true, "/silent.js").Body.String(), ask(false, "/silent.js").Body.String(); got != want || got == "" {
+		t.Error("silent.js is not itself")
 	}
 }
 

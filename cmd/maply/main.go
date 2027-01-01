@@ -220,7 +220,7 @@ func run(log *slog.Logger) error {
 	game := gameAPI.Handler()
 
 	// A closed day's page carries its preview for links shared to it.
-	app, err := web.HandlerWithMeta(cfg.AppURL, gameAPI.PageMeta)
+	app, err := web.HandlerWithMeta(cfg.AppURL, gameAPI.PageMeta, accounts.Silent)
 	if err != nil {
 		return err
 	}

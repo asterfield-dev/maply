@@ -55,6 +55,7 @@ type AsterfieldProvider interface {
 	Provider
 	VerifyEvent(ctx context.Context, raw string) (*oidc.Event, error)
 	EndSessionURL(ctx context.Context, hint, back string) (string, error)
+	Ready(ctx context.Context) error
 }
 
 // Asterfield is the Asterfield account's sign-in for the site at appURL. It
@@ -137,7 +138,16 @@ func (s *Service) finishAsterfield(w http.ResponseWriter, r *http.Request, f flo
 		return
 	}
 	guest := GuestID(r)
-	acc, res, err := s.cfg.Store.SignInAsterfield(ctx, db.AsterfieldSignIn{AsterfieldPerson: p, SID: tok.SID, At: tok.At}, guest, s.rules())
+	acc, res, err := s.cfg.Store.SignInAsterfield(ctx, db.AsterfieldSignIn{
+		AsterfieldPerson: p, SID: tok.SID, At: tok.At, Silent: f.silent(), Since: tok.Since,
+	}, guest, s.rules())
+	if errors.Is(err, db.ErrStaysOut) {
+		// This browser is out as the one they pressed "everywhere" in, and is
+		// told so now: it was not there then.
+		s.markOut(w)
+		s.result(w, r, f, codeExpired, err)
+		return
+	}
 	if errors.Is(err, db.ErrSignedOut) {
 		// They signed out of everything while this was on its way.
 		s.result(w, r, f, codeExpired, err)
@@ -305,15 +315,15 @@ func asterfieldEvent(got *oidc.Event) (db.AsterfieldEvent, error) {
 	return ev, nil
 }
 
-// askAgain adds to an address of the Asterfield account that it is to ask for
-// a sign-in anew, whoever is signed in there.
-func askAgain(to string) string {
+// withPrompt adds to an address of the Asterfield account what it may ask:
+// "login" for a sign-in anew, whoever is signed in there, "none" for nothing.
+func withPrompt(to, prompt string) string {
 	u, err := url.Parse(to)
 	if err != nil {
 		return to
 	}
 	q := u.Query()
-	q.Set("prompt", "login")
+	q.Set("prompt", prompt)
 	u.RawQuery = q.Encode()
 	return u.String()
 }

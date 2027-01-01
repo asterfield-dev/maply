@@ -8,6 +8,9 @@
 <link rel="icon" href="/icon/maply.svg" type="image/svg+xml">
 <link rel="icon" href="/icon/maply-32.png" sizes="32x32" type="image/png">
 <link rel="apple-touch-icon" href="/icon/maply-180.png">
+<!-- Loads nothing. web.go makes it a script, the first of the page, for whoever may be signed in without a button;
+     account.js loads it when that turns out later. -->
+<link rel="silent" href="/silent.js">
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
 <link rel="stylesheet" href="/vendor/maplibre-gl-5.6.0/maplibre-gl.css">
 <link rel="stylesheet" href="/vendor/pannellum-2.5.6/pannellum.css">

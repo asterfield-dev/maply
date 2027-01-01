@@ -93,6 +93,10 @@ type AsterfieldResult struct {
 // came while it was on its way.
 var ErrSignedOut = errors.New("signed out since the sign-in")
 
+// ErrStaysOut is a silent sign-in of somebody who signed out of maply on every
+// device since they signed in to Asterfield in that browser.
+var ErrStaysOut = errors.New("signed out everywhere since")
+
 // errMoved is a link that changed between reading it and locking its
 // account: the whole transaction starts over.
 var errMoved = errors.New("the asterfield link moved")
@@ -121,12 +125,17 @@ type AsterfieldSignIn struct {
 	// clock of Asterfield.
 	SID string
 	At  time.Time
+	// Silent is a sign-in nobody asked for, and Since when the person signed
+	// in to Asterfield in this browser.
+	Silent bool
+	Since  time.Time
 }
 
 // SignInAsterfield finds the account of the person, or makes one: the account
 // that has their sub, else the one with their main Telegram, else one with a
 // Google of theirs. A new account takes in guest, as with SignIn. The main
-// Telegram has to be in core already.
+// Telegram has to be in core already. A silent one that is ErrStaysOut changes
+// nothing.
 func (s *Store) SignInAsterfield(ctx context.Context, in AsterfieldSignIn, guest string, rules Rules) (Account, AsterfieldResult, error) {
 	if !in.valid() || len(in.TelegramIDs) == 0 && len(in.GoogleSubs) == 0 {
 		return Account{}, AsterfieldResult{}, errors.New("sign in: invalid asterfield person")
@@ -148,8 +157,17 @@ func (s *Store) SignInAsterfield(ctx context.Context, in AsterfieldSignIn, guest
 			return ErrSignedOut
 		}
 		var err error
-		acc, res, err = s.place(ctx, tx, in.AsterfieldPerson, guest, rules)
-		return err
+		if acc, res, err = s.place(ctx, tx, in.AsterfieldPerson, guest, rules); err != nil || !in.Silent {
+			return err
+		}
+		var out bool
+		if err := tx.QueryRow(ctx, `SELECT COALESCE(signed_out_at >= $2, false) FROM account WHERE id = $1`, acc.ID, in.Since).Scan(&out); err != nil {
+			return fmt.Errorf("asterfield: signed out everywhere: %w", err)
+		}
+		if out {
+			return ErrStaysOut
+		}
+		return nil
 	})
 	if err != nil {
 		return Account{}, AsterfieldResult{}, err

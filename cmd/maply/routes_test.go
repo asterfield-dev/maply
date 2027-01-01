@@ -41,10 +41,9 @@ func (s *routeStore) AccountView(_ context.Context, id string) (db.AccountView, 
 
 func (s *routeStore) DeleteAccount(_ context.Context, id, _ string) error { s.deleted = id; return nil }
 
-func (s *routeStore) Unlink(context.Context, string, string) error                  { return db.ErrLastIdentity }
-func (s *routeStore) DeleteSession(context.Context, [32]byte) error                 { return nil }
-func (s *routeStore) DeleteTickets(context.Context, string) error                   { return nil }
-func (s *routeStore) DeleteSessions(context.Context, string, string) (int64, error) { return 1, nil }
+func (s *routeStore) Unlink(context.Context, string, string) error               { return db.ErrLastIdentity }
+func (s *routeStore) DeleteSession(context.Context, [32]byte) error              { return nil }
+func (s *routeStore) SignOutEverywhere(context.Context, string, time.Time) error { return nil }
 
 // Every address of the account answers from its own handler when it comes in
 // through the whole service. A handler tested alone says nothing about the
@@ -112,7 +111,7 @@ func TestAskedByTheOldName(t *testing.T) {
 	fake := oidctest.Start(t, "maply", "secret", false)
 	accounts := account.New(account.Config{Store: &routeStore{session: sha256.Sum256([]byte(token))}, Key: []byte("k"), AppURL: "https://" + now + "/"})
 	accounts.SetAsterfield(account.Asterfield(fake.Issuer, "https://"+now+"/", "maply", "secret"), fake.Issuer)
-	app, err := web.HandlerWithMeta("https://"+now+"/", nil)
+	app, err := web.HandlerWithMeta("https://"+now+"/", nil, accounts.Silent)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -160,5 +159,49 @@ func TestAskedByTheOldName(t *testing.T) {
 	back := ask(now, "GET", "/auth/asterfield/callback?code=c&state="+url.QueryEscape(to.Query().Get("state"))+"&iss="+url.QueryEscape(fake.Issuer))
 	if got := back.Header().Get("Location"); got != "/?auth=expired" {
 		t.Fatalf("it comes back with %q: the rule needs no start any more", got)
+	}
+}
+
+// A page tries to sign its visitor in by itself only when Asterfield says that
+// somebody is there, and nobody is here or has just left. Everybody else gets
+// the same bytes as without the account.
+func TestWhoGetsTheSilentPage(t *testing.T) {
+	page := func(asterfield bool, cookies ...string) string {
+		accounts := account.New(account.Config{Store: &routeStore{}, Key: []byte("k"), AppURL: "https://maply.test"})
+		if asterfield {
+			accounts.SetAsterfield(account.Asterfield("https://account.test", "https://maply.test", "maply", "secret"), "https://account.test")
+		}
+		app, err := web.HandlerWithMeta("https://maply.test", nil, accounts.Silent)
+		if err != nil {
+			t.Fatal(err)
+		}
+		none := http.HandlerFunc(http.NotFound)
+		req := httptest.NewRequest("GET", "/today", nil)
+		for _, c := range cookies {
+			name, value, _ := strings.Cut(c, "=")
+			req.AddCookie(&http.Cookie{Name: name, Value: value})
+		}
+		rr := httptest.NewRecorder()
+		routes(none, accounts, app, none, none).ServeHTTP(rr, req)
+		return rr.Body.String()
+	}
+	const mark = account.MarkCookie + "=1"
+	plain := page(false)
+	if strings.Contains(plain, `<script src="/silent.js`) {
+		t.Fatal("the plain page begins with silent.js")
+	}
+	if !strings.Contains(page(true, mark), `<script src="/silent.js`) {
+		t.Fatal("somebody signed in to Asterfield gets a page without silent.js")
+	}
+	session := account.SessionCookie + "=" + strings.Repeat("a", 43)
+	for name, got := range map[string]string{
+		"a guest without the mark":  page(true),
+		"somebody signed in":        page(true, mark, session),
+		"somebody who signed out":   page(true, mark, account.OutCookie+"=1"),
+		"a site without Asterfield": page(false, mark),
+	} {
+		if got != plain {
+			t.Errorf("%s gets another page", name)
+		}
 	}
 }

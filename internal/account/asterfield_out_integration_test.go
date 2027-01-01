@@ -4,6 +4,7 @@
 package account_test
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -314,5 +315,50 @@ func TestALoopOfEventsHoldsUpNobody(t *testing.T) {
 	}
 	if status := post("192.0.2.1", s.asterfield.EventToken("ast-anya", "l-out", out, nil)); status != http.StatusNoContent || b.me() != nil {
 		t.Fatalf("the sign-out = %d", status)
+	}
+}
+
+// Who is signed in to Asterfield is signed in here without a button, and the
+// guest of the browser goes into the new account. "Sign out on every device"
+// holds in the browsers that Asterfield would let in again.
+func TestSignedInByItself(t *testing.T) {
+	s := setup(t)
+	s.on()
+	if _, err := s.pool.Exec(context.Background(), `INSERT INTO maply.site_player (id) VALUES ('11111111-1111-4111-8111-111111111111')`); err != nil {
+		t.Fatal(err)
+	}
+	s.asterfield.SetPeople([]oidctest.Identity{astAnya})
+	elsewhere := s.asterfield.Issuer + "/account?in=0"
+	laptop, phone := s.browser(), s.browser()
+	laptop.setCookie(account.GuestCookie, "11111111-1111-4111-8111-111111111111")
+	for _, b := range []*browser{laptop, phone} {
+		b.open(elsewhere)
+		if code := b.open(silentURL); code != "ok" || b.me() == nil {
+			t.Fatalf("a silent sign-in = %q\n%s", code, s.logs)
+		}
+	}
+	if laptop.cookie(account.GuestCookie) != "" || s.countOf(`SELECT count(*) FROM maply.site_player WHERE account_id IS NOT NULL`) != 1 {
+		t.Fatal("the guest did not go into the new account")
+	}
+
+	if status, _ := phone.send("POST", "/auth/logout/all", "{}"); status != http.StatusOK {
+		t.Fatalf("sign out everywhere = %d", status)
+	}
+	if s.countOf(`SELECT count(*) FROM maply.account WHERE signed_out_at IS NOT NULL`) != 1 || laptop.me() != nil {
+		t.Fatal("not everybody is out")
+	}
+	if code := laptop.open(silentURL); code != "" || laptop.me() != nil || laptop.cookie(account.OutCookie) == "" {
+		t.Fatalf("the laptop is back in by itself: %q", code)
+	}
+	// The button goes on working, and so does a browser that signed in to
+	// Asterfield since.
+	if code := laptop.open(startURL("asterfield")); code != "" {
+		t.Fatalf("the button = %q, want the page that asks who it is", code)
+	}
+	s.there.Store(time.Now().Add(time.Minute).Unix())
+	tablet := s.browser()
+	tablet.open(elsewhere)
+	if code := tablet.open(silentURL); code != "ok" || tablet.me() == nil {
+		t.Fatalf("a new sign-in there = %q\n%s", code, s.logs)
 	}
 }

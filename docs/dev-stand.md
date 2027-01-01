@@ -82,6 +82,13 @@ in `-asterfield-secret`. The account repository's own stand works as it is:
 
 Only such a server sends the events; the fake sends none.
 
+The fake remembers who is signed in in a browser and sets the mark
+`asterfield`, so maply signs in by itself as in production.
+<http://127.0.0.1:8399/dev/accounts/asterfield/account> is its page: sign in
+there, as on another site of Asterfield, then open the stand. "Disconnect
+maply" there is a person the account has to ask first. The page goes once an
+hour; `localStorage.removeItem("maply.silent")` lets it go again.
+
 The session cookie is `__Host-` and `Secure`; browsers keep such cookies on
 `http://127.0.0.1` and `http://localhost`. Open the stand at the address it
 prints: the providers send the browser back there, and a sign-in started on

@@ -258,6 +258,9 @@ func (b *browser) seen() map[string]any {
 	return out
 }
 
+// silentURL is where a page goes that signs its visitor in by itself.
+const silentURL = "/auth/asterfield/start?silent=1&return_to=%2Fdays%3Fx%3D1"
+
 // startURL is where the sign-in button sends the browser.
 func startURL(provider string) string {
 	return "/auth/" + provider + "/start?return_to=%2Fdays%3Fx%3D1"

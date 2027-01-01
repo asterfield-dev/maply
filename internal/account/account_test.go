@@ -29,13 +29,16 @@ func TestReturnToStaysAPathOnTheSite(t *testing.T) {
 		"days":                         "/",
 		"/a\r\nSet-Cookie: x=1":        "/",
 		"/%2F%2Fevil.test":             "/%2F%2Fevil.test",
+		"/play?c=a%20b&flag&b=2;3&a=1": "/play?c=a%20b&flag&b=2;3&a=1",
+		"/play?flag&auth=ok&a=1":       "/play?flag&a=1",
+		"/days?%61uth=merged":          "/days",
 		"/" + strings.Repeat("a", 600): "/",
 	} {
 		if got := safeReturnTo(raw); got != want {
 			t.Errorf("safeReturnTo(%q) = %q, want %q", raw, got, want)
 		}
 	}
-	if got := withCode("/days?x=1", "ok"); got != "/days?auth=ok&x=1" {
+	if got := withCode("/days?x=1", "ok"); got != "/days?x=1&auth=ok" {
 		t.Errorf("withCode = %q", got)
 	}
 }

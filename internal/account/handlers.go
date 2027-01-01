@@ -32,6 +32,8 @@ const (
 	codeAlreadyLinked = "already_linked"
 	codeUnavailable   = "unavailable"
 	codeRateLimited   = "rate_limited"
+	// codeAsks is for the log alone.
+	codeAsks = "asks"
 )
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
@@ -85,10 +87,25 @@ func (s *Service) result(w http.ResponseWriter, r *http.Request, f flow, code st
 }
 
 // back sends the browser back with the code, unlogged: a refusal of the
-// rate limiter would otherwise write a line for every request it refuses.
+// rate limiter would otherwise write a line for every request it refuses. Of a
+// silent sign-in the page hears only when it signed somebody in.
 func (s *Service) back(w http.ResponseWriter, r *http.Request, f flow, code string) {
-	clearCookie(w, FlowCookie)
+	if name := f.cookie(); name != "" {
+		clearCookie(w, name)
+	}
+	if f.silent() && code != codeOK && code != codeMerged {
+		s.redirect(w, r, safeReturnTo(f.ReturnTo))
+		return
+	}
 	s.redirect(w, r, withCode(f.ReturnTo, code))
+}
+
+// limitOf is the limit the sign-in counts against.
+func (s *Service) limitOf(f flow) *limiter {
+	if f.silent() {
+		return s.silentLimit
+	}
+	return s.authLimit
 }
 
 func (s *Service) viewerOf(r *http.Request) Viewer {
@@ -110,10 +127,17 @@ func (s *Service) start(w http.ResponseWriter, r *http.Request) {
 		// A button on a page from before: both are in the Asterfield account.
 		name = db.ViaAsterfield
 	}
-	back := safeReturnTo(r.URL.Query().Get("return_to"))
-	f := flow{Provider: name, Intent: intentLogin, ReturnTo: back}
-	if !s.authLimit.allow(clientIP(r)) {
+	q := r.URL.Query()
+	f := flow{Provider: name, Intent: intentLogin, ReturnTo: safeReturnTo(q.Get("return_to"))}
+	if q.Get("silent") == "1" {
+		f.Intent = intentSilent
+	}
+	if !s.limitOf(f).allow(clientIP(r)) {
 		s.back(w, r, f, codeRateLimited)
+		return
+	}
+	if f.silent() && !s.maySilently(r.Context(), r) {
+		s.back(w, r, f, codeUnavailable)
 		return
 	}
 	p := s.provider(name)
@@ -136,8 +160,10 @@ func (s *Service) start(w http.ResponseWriter, r *http.Request) {
 		s.result(w, r, f, codeFailed, err)
 		return
 	}
-	if _, err := r.Cookie(OutCookie); err == nil && name == db.ViaAsterfield {
-		to = askAgain(to)
+	if f.silent() {
+		to = withPrompt(to, "none")
+	} else if _, err := r.Cookie(OutCookie); err == nil && name == db.ViaAsterfield {
+		to = withPrompt(to, "login")
 	}
 	s.redirect(w, r, to)
 }
@@ -210,12 +236,13 @@ func (s *Service) trade(ctx context.Context, p Provider, code string, f flow) (*
 func (s *Service) callback(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("provider")
 	f, err := s.readFlow(r)
-	if !s.authLimit.allow(clientIP(r)) {
-		s.back(w, r, flow{ReturnTo: f.ReturnTo}, codeRateLimited)
+	if !s.limitOf(f).allow(clientIP(r)) {
+		s.back(w, r, f, codeRateLimited)
 		return
 	}
 	if err != nil || f.Provider != name {
-		s.result(w, r, flow{Provider: name, ReturnTo: f.ReturnTo}, codeExpired, nil)
+		f.Provider = name
+		s.result(w, r, f, codeExpired, nil)
 		return
 	}
 	// Once: the cookie is gone from the browser after this, but whoever kept
@@ -227,8 +254,12 @@ func (s *Service) callback(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	if e := q.Get("error"); e != "" {
 		code := codeFailed
-		if e == "access_denied" {
+		switch e {
+		case "access_denied":
 			code = codeCancelled
+		case "login_required", "interaction_required":
+			// Only a silent one hears this: there is something to ask.
+			code = codeAsks
 		}
 		s.result(w, r, f, code, nil)
 		return
@@ -521,13 +552,7 @@ func (s *Service) logoutAll(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
-	if _, err := s.cfg.Store.DeleteSessions(r.Context(), v.AccountID, ""); err != nil {
-		s.log.Error("sign out everywhere", "error", errClass(err))
-		writeError(w, http.StatusInternalServerError, "internal")
-		return
-	}
-	// A ticket not used yet, or a link it started, would let its holder in.
-	if err := s.cfg.Store.DeleteTickets(r.Context(), v.AccountID); err != nil {
+	if err := s.cfg.Store.SignOutEverywhere(r.Context(), v.AccountID, s.now()); err != nil {
 		s.log.Error("sign out everywhere", "error", errClass(err))
 		writeError(w, http.StatusInternalServerError, "internal")
 		return
@@ -724,6 +749,10 @@ type meResponse struct {
 	// sign in are, when it is this server's way in.
 	Asterfield string     `json:"asterfield,omitempty"`
 	Account    *meAccount `json:"account"`
+	// Silent is set for a browser whose session has ended, when Asterfield may
+	// let it in by itself. The server could not know that when it gave out the
+	// page (Silent): it asks the database nothing for one.
+	Silent bool `json:"silent,omitempty"`
 	// Guest is set for a signed-in browser whose guest has answers no
 	// account has taken: the page asks whether to take them in.
 	Guest *struct {
@@ -746,6 +775,8 @@ func (s *Service) me(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusUnauthorized, "unauthorized")
 			return
 		}
+		_, had := sessionHash(r)
+		resp.Silent = had && !fromApp && s.couldEnter(r)
 		writeJSON(w, http.StatusOK, resp)
 		return
 	}

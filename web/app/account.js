@@ -23,15 +23,26 @@ const tgName = (t) => t ? t.name + (t.username ? " (@" + t.username + ")" : "") 
 // and a ticket from the Mini App in #link=; both leave the address at once, so a reload or a shared link carries neither.
 async function accountBoot() {
   if (inTg) return;
+  // silent.js is on its way to a sign-in: this page is about to go, and what it drew would flash by.
+  if (window.SILENT) await window.SILENT;
   const q = new URLSearchParams(location.search), h = new URLSearchParams(location.hash.slice(1));
   ACCT = { code: q.get("auth") || "", ticket: h.get("link") || "" };
   if (ACCT.code || ACCT.ticket) {
-    q.delete("auth");
-    history.replaceState(null, "", location.pathname + (q.toString() ? "?" + q : ""));
+    // The rest of the address stays as it is, letter for letter.
+    const rest = location.search.slice(1).split("&").filter((kv) => !/^auth=/.test(kv)).join("&");
+    history.replaceState(null, "", location.pathname + (rest ? "?" + rest : "") + (ACCT.ticket ? "" : location.hash));
   }
   try { ME = await reply(await get("/api/me")); } catch { ME = null; }
+  // The session of this browser has ended elsewhere, and only now is that known.
+  if (ME && ME.silent && !ACCT.code && !ACCT.ticket) await acctSilent();
   if (ME && ME.account && ME.account.telegram) SITE = false;
 }
+const acctSilent = () => new Promise((done) => {
+  const s = document.createElement("script");
+  s.src = document.querySelector('link[rel="silent"]').href;
+  s.onload = s.onerror = () => done(window.SILENT);
+  document.head.appendChild(s);
+});
 
 // After the words have loaded: the header, then whatever the address brought or the account asks.
 function accountReady() {
