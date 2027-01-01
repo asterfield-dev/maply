@@ -170,6 +170,23 @@ type browser struct {
 	jar *cookiejar.Jar
 }
 
+// at is the browser in a network of its own, where ip is.
+func (b *browser) at(ip string) *browser {
+	b.c.Transport = network{b.c.Transport, ip}
+	return b
+}
+
+type network struct {
+	http.RoundTripper
+	ip string
+}
+
+func (n network) RoundTrip(r *http.Request) (*http.Response, error) {
+	r = r.Clone(r.Context())
+	r.Header.Set("CF-Connecting-IP", n.ip)
+	return n.RoundTripper.RoundTrip(r)
+}
+
 func (s *stand) browser() *browser {
 	jar, _ := cookiejar.New(nil)
 	// A copy: srv.Client() is one client, and every browser has its own jar.

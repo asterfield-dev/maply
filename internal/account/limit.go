@@ -2,6 +2,7 @@
 package account
 
 import (
+	"context"
 	"net"
 	"net/http"
 	"net/netip"
@@ -48,6 +49,39 @@ func (l *limiter) turn() {
 		l.start, l.counts = now, map[string]int{}
 	}
 }
+
+// gate lets so many through at once. The next ones wait for a moment: a
+// provider that is slow is not asked by everybody at once, and nobody is
+// refused for how many came before them.
+type gate struct {
+	slots chan struct{}
+	wait  time.Duration
+}
+
+func newGate(most int, wait time.Duration) *gate {
+	return &gate{slots: make(chan struct{}, most), wait: wait}
+}
+
+// enter waits for a place and reports whether there is one. Whoever is in
+// leaves.
+func (g *gate) enter(ctx context.Context) bool {
+	select {
+	case g.slots <- struct{}{}:
+		return true
+	default:
+	}
+	t := time.NewTimer(g.wait)
+	defer t.Stop()
+	select {
+	case g.slots <- struct{}{}:
+		return true
+	case <-t.C:
+	case <-ctx.Done():
+	}
+	return false
+}
+
+func (g *gate) leave() { <-g.slots }
 
 // spent remembers what was used once, for at least life and at most twice
 // that. It is the memory of this process: a deploy forgets it.

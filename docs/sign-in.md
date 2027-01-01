@@ -249,10 +249,12 @@ network. Nobody's good events wait because of somebody else's.
 
 ### Limits on a sign-in
 
-A sign-in that was begun comes back once, whatever it comes back with. All
-browsers together trade 300 codes a minute, and one network may have five
-refused a minute: the account counts maply as one client, so a loop of made-up
-codes through maply would close the sign-in for everybody.
+A sign-in that was begun comes back once, whatever it comes back with. One
+network may have five codes refused a minute. Over everybody there is no limit
+for a minute, or made-up codes from many networks would close the sign-in to
+all: the account tells them from good ones itself. At most 32 codes are on
+their way to the account at once. The next ones wait, for three seconds at
+most, and then the sign-in is "unavailable".
 
 ### When the account's server is down
 

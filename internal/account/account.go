@@ -166,10 +166,11 @@ type Service struct {
 	authLimit   *limiter
 	ticketLimit *limiter
 	acctLimit   *limiter
-	// codeLimit is over everybody, for the codes taken to a provider, and
-	// badCodes by network, for those it refused.
-	codeLimit *limiter
-	badCodes  *limiter
+	// badCodes is by network, for the codes a provider refused. How many are
+	// taken to one at once has a limit over everybody, and how many in a
+	// minute has none: somebody's made-up codes would use it up for all.
+	badCodes *limiter
+	codes    *gate
 	// badEvents is by network, for events that are not the Asterfield
 	// account's: somebody's loop does not hold up a sign-out.
 	badEvents *limiter
@@ -193,8 +194,8 @@ func New(cfg Config) *Service {
 	s.authLimit = newLimiter(20, time.Minute, s.now)
 	s.ticketLimit = newLimiter(5, time.Minute, s.now)
 	s.acctLimit = newLimiter(10, time.Minute, s.now)
-	s.codeLimit = newLimiter(300, time.Minute, s.now)
 	s.badCodes = newLimiter(5, time.Minute, s.now)
+	s.codes = newGate(32, 3*time.Second)
 	// Checking a token is cheap, but one with an unknown key makes maply ask
 	// for the keys.
 	s.badEvents = newLimiter(60, time.Minute, s.now)
@@ -483,6 +484,8 @@ func errClass(err error) string {
 		return "sqlstate " + pe.Code
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
 		return "context"
+	case errors.Is(err, errBusy):
+		return "too many at once"
 	case errors.Is(err, db.ErrSignedOut):
 		return "signed out since"
 	case errors.Is(err, db.ErrNoAccount):

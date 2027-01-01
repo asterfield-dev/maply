@@ -17,25 +17,41 @@ import (
 
 var out = map[string]any{account.EventSignOut: map[string]any{}}
 
-// One browser signed out there is one browser out here.
+// One browser signed out there is one browser out here, whoever did it: the
+// person in that browser itself ("own") or from another one.
 func TestASignOutOfOneBrowser(t *testing.T) {
-	s := setup(t)
-	s.on()
-	phone, laptop := astAnya, astAnya
-	phone.SID, laptop.SID = "sid-phone", "sid-laptop"
-	a, b := s.in(phone), s.in(laptop)
-	token := func(jti, sid string) string {
-		return s.asterfield.EventToken("ast-anya", jti, out, func(c map[string]any) { c["sid"] = sid })
-	}
-	if status := s.event(token("o-phone", "sid-phone")); status != http.StatusNoContent || a.me() != nil || b.me() == nil {
-		t.Fatalf("= %d, the phone %v, the laptop %v", status, a.me(), b.me())
-	}
-	if status := s.event(token("o-tablet", "sid-tablet")); status != http.StatusNoContent || b.me() == nil {
-		t.Fatalf("a browser maply never saw = %d", status)
-	}
-	s.asterfield.SignInAs(phone)
-	if code := a.open(startURL("asterfield")); code != "expired" || a.me() != nil {
-		t.Fatalf("a sign-in from before the sign-out = %q", code)
+	for name, body := range map[string]map[string]any{"from the list": {}, "in that browser": {"own": true}} {
+		t.Run(name, func(t *testing.T) {
+			s := setup(t)
+			s.on()
+			phone, laptop := astAnya, astAnya
+			phone.SID, laptop.SID = "sid-phone", "sid-laptop"
+			a, b := s.in(phone), s.in(laptop)
+			token := func(jti, sid string) string {
+				return s.asterfield.EventToken("ast-anya", jti, map[string]any{account.EventSignOut: body}, func(c map[string]any) {
+					if sid != "" {
+						c["sid"] = sid
+					}
+				})
+			}
+			if status := s.event(token("o-phone", "sid-phone")); status != http.StatusNoContent || a.me() != nil || b.me() == nil {
+				t.Fatalf("= %d, the phone %v, the laptop %v", status, a.me(), b.me())
+			}
+			if status := s.event(token("o-tablet", "sid-tablet")); status != http.StatusNoContent || b.me() == nil {
+				t.Fatalf("a browser maply never saw = %d", status)
+			}
+			s.asterfield.SignInAs(phone)
+			if code := a.open(startURL("asterfield")); code != "expired" || a.me() != nil {
+				t.Fatalf("a sign-in from before the sign-out = %q", code)
+			}
+			// It says nothing of maply being disconnected.
+			if n := s.countOf(`SELECT count(*) FROM maply.asterfield_link`); n != 1 {
+				t.Fatalf("%d subs are left", n)
+			}
+			if status := s.event(token("o-all", "")); status != http.StatusNoContent || b.me() != nil {
+				t.Fatalf("without a sid = %d", status)
+			}
+		})
 	}
 }
 
@@ -188,6 +204,74 @@ func TestABegunSignInComesBackOnce(t *testing.T) {
 	s.move(time.Minute)
 	if code := s.browser().open(startURL("asterfield")); code != "ok" {
 		t.Fatalf("somebody honest = %q", code)
+	}
+}
+
+// Made-up codes from many networks, each within its own limit, close the
+// sign-in to nobody, with Asterfield or without.
+func TestAFloodOfCodesClosesTheSignInToNobody(t *testing.T) {
+	for _, way := range []string{"asterfield", "google"} {
+		t.Run(way, func(t *testing.T) {
+			s := setup(t)
+			if way == "asterfield" {
+				s.on()
+				s.asterfield.SignInAs(astAnya)
+			} else {
+				s.google.SignInAs(oidctest.Identity{Sub: "g-gleb"})
+			}
+			honest := func(i int) {
+				t.Helper()
+				if code := s.browser().at(fmt.Sprintf("192.0.2.%d", i+1)).open(startURL(way)); code != "ok" {
+					t.Fatalf("somebody honest after %d networks = %q", i, code)
+				}
+			}
+			for i := range 64 {
+				for range 5 {
+					c := s.browser().at(fmt.Sprintf("2001:db8:0:%x::1", i))
+					if code := c.open(with(c.begin(way), "code", "junk")); code != "failed" {
+						t.Fatalf("a made-up code of network %d = %q", i, code)
+					}
+				}
+				if i%8 == 0 {
+					honest(i)
+				}
+			}
+			honest(64)
+		})
+	}
+}
+
+// While the account is slow only so many wait on it, and the next ones wait
+// here for a moment instead of being refused.
+func TestOnlySoManyCodesAreTradedAtOnce(t *testing.T) {
+	s := setup(t)
+	s.on()
+	s.asterfield.SignInAs(astAnya)
+	const people, most = 40, 32
+	release := s.asterfield.Hold()
+	defer release()
+	codes := make(chan string, people)
+	var begun []func()
+	for i := range people {
+		b := s.browser().at(fmt.Sprintf("192.0.2.%d", i+1))
+		back := b.begin("asterfield").String()
+		begun = append(begun, func() { codes <- b.open(back) })
+	}
+	for _, f := range begun {
+		go f()
+	}
+	for end := time.Now().Add(2 * time.Second); s.asterfield.Held() < most && time.Now().Before(end); {
+		time.Sleep(5 * time.Millisecond)
+	}
+	time.Sleep(200 * time.Millisecond)
+	if n := s.asterfield.Held(); n != most {
+		t.Errorf("%d codes are at the account at once, want %d", n, most)
+	}
+	release()
+	for range people {
+		if code := <-codes; code != "ok" {
+			t.Errorf("one of them = %q", code)
+		}
 	}
 }
 

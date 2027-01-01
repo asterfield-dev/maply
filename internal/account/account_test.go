@@ -2,6 +2,7 @@
 package account
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"html"
@@ -225,5 +226,33 @@ func TestAboutExplainsTheAppWithoutScript(t *testing.T) {
 		if regexp.MustCompile(`\{[a-z]+\}`).MatchString(body) || strings.Contains(body, "<script") || strings.Contains(body, "&lt;a") {
 			t.Errorf("about in %s leaves a placeholder, a script or an escaped link", lang)
 		}
+	}
+}
+
+func TestTheGateWaitsForAMoment(t *testing.T) {
+	g := newGate(2, 20*time.Millisecond)
+	ctx := context.Background()
+	if !g.enter(ctx) || !g.enter(ctx) {
+		t.Fatal("no place for the first two")
+	}
+	if g.enter(ctx) {
+		t.Fatal("a third one is in")
+	}
+	g.wait = time.Minute
+	in := make(chan bool)
+	go func() { in <- g.enter(ctx) }()
+	select {
+	case ok := <-in:
+		t.Fatalf("the third one did not wait: %v", ok)
+	case <-time.After(20 * time.Millisecond):
+	}
+	g.leave()
+	if !<-in {
+		t.Fatal("a place that came free is not taken")
+	}
+	gone, cancel := context.WithCancel(ctx)
+	cancel()
+	if g.enter(gone) {
+		t.Fatal("whoever has left the page is in")
 	}
 }

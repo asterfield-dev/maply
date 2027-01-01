@@ -142,6 +142,8 @@ type Provider struct {
 	edit     func(map[string]any)
 	sign     func(map[string]any) string
 	tokens   int
+	hold     chan struct{}
+	held     int
 	lastAuth url.Values
 	lastOut  url.Values
 }
@@ -210,6 +212,28 @@ func (p *Provider) TokenRequests() int {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return p.tokens
+}
+
+// Hold keeps every request at the token endpoint waiting until release, as a
+// provider that is slow.
+func (p *Provider) Hold() (release func()) {
+	hold := make(chan struct{})
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.hold = hold
+	return sync.OnceFunc(func() {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		p.hold = nil
+		close(hold)
+	})
+}
+
+// Held is how many requests wait at the token endpoint now.
+func (p *Provider) Held() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.held
 }
 
 // LastAuthRequest is the query of the last authorization request.
@@ -416,6 +440,16 @@ func (p *Provider) serveToken(w http.ResponseWriter, r *http.Request) {
 	secret, _ = url.QueryUnescape(secret)
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if hold := p.hold; hold != nil {
+		p.held++
+		p.mu.Unlock()
+		select {
+		case <-hold:
+		case <-r.Context().Done():
+		}
+		p.mu.Lock()
+		p.held--
+	}
 	p.tokens++
 	refuse := func(status int, e string) {
 		w.Header().Set("Content-Type", "application/json")

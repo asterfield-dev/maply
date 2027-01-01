@@ -194,6 +194,18 @@ func (s *Service) link(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"url": to})
 }
 
+// errBusy is a code that was not taken to its provider.
+var errBusy = errors.New("too many sign-ins wait for the provider")
+
+// trade takes a code to its provider, as one of those who do it now.
+func (s *Service) trade(ctx context.Context, p Provider, code string, f flow) (*oidc.Token, error) {
+	if !s.codes.enter(ctx) {
+		return nil, errBusy
+	}
+	defer s.codes.leave()
+	return p.Exchange(ctx, code, f.Verifier, f.Nonce)
+}
+
 // callback is where the provider sends the browser back.
 func (s *Service) callback(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("provider")
@@ -265,18 +277,16 @@ func (s *Service) callback(w http.ResponseWriter, r *http.Request) {
 		s.result(w, r, f, codeUnavailable, nil)
 		return
 	}
-	// The provider counts what maply brings it. Made-up codes would use that
-	// up for everybody.
 	from := clientIP(r)
-	if s.badCodes.full(from) || !s.codeLimit.allow("") {
+	if s.badCodes.full(from) {
 		s.back(w, r, f, codeRateLimited)
 		return
 	}
-	tok, err := p.Exchange(ctx, q.Get("code"), f.Verifier, f.Nonce)
+	tok, err := s.trade(ctx, p, q.Get("code"), f)
 	if err != nil {
 		code := codeFailed
 		var oe *oidc.Error
-		if errors.As(err, &oe) && oe.Code == oidc.CodeUnavailable {
+		if errors.Is(err, errBusy) || errors.As(err, &oe) && oe.Code == oidc.CodeUnavailable {
 			code = codeUnavailable
 		} else if oe != nil && oe.Code == oidc.CodeExchange {
 			s.badCodes.allow(from)
