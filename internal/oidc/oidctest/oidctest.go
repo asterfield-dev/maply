@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
-// Package oidctest is a stand-in for oauth.telegram.org and Google's sign-in,
-// for tests and for the local stand: the discovery document, the keys, an
+// Package oidctest is a stand-in for oauth.telegram.org, Google's sign-in and
+// the Asterfield account, for tests and for the local stand: the discovery document, the keys, an
 // authorization endpoint, and a token endpoint as strict as the real ones are
 // meant to be (the client authenticates in a header, the PKCE verifier has to
 // match the challenge, a code is good once and only for its redirect URI).
@@ -35,11 +35,58 @@ import (
 
 // Identity is who signs in. Telegram's tokens carry ID, Name and Username,
 // with an opaque Sub that is never the account; Google's carry Sub alone.
+// The Asterfield account's carry Sub, the number for maply, with ID as the
+// main Telegram, OtherIDs as the rest and Googles.
 type Identity struct {
 	ID       int64
 	Name     string
 	Username string
 	Sub      string
+	OtherIDs []int64
+	Googles  []string
+}
+
+// AsterfieldClaims are the claims the Asterfield account gives maply about
+// the identity (docs/design.md of the account repository).
+func (id Identity) AsterfieldClaims() map[string]any {
+	out := map[string]any{"sub": id.Sub}
+	if id.ID != 0 {
+		out["telegram_id"], out["telegram_ids"] = id.ID, append([]int64{id.ID}, id.OtherIDs...)
+		if id.Name != "" {
+			out["telegram_name"] = id.Name
+		}
+		if id.Username != "" {
+			out["telegram_username"] = id.Username
+		}
+	}
+	if len(id.Googles) > 0 {
+		out["google_sub"] = id.Googles
+	}
+	return out
+}
+
+// EventToken is an event as the provider would send it now, signed with the
+// published key: events holds one name with its body. edit may change the
+// claims first.
+func (p *Provider) EventToken(sub, jti string, events map[string]any, edit func(claims map[string]any)) string {
+	return JWT(map[string]any{"alg": "RS256", "typ": "logout+jwt", "kid": "test-key"}, p.eventClaims(sub, jti, events, edit), rsaSign(Key(), crypto.SHA256))
+}
+
+// EventTokenAs is EventToken with a type and a key of the caller's.
+func (p *Provider) EventTokenAs(typ string, key *rsa.PrivateKey, sub, jti string, events map[string]any) string {
+	return JWT(map[string]any{"alg": "RS256", "typ": typ, "kid": "test-key"}, p.eventClaims(sub, jti, events, nil), rsaSign(key, crypto.SHA256))
+}
+
+func (p *Provider) eventClaims(sub, jti string, events map[string]any, edit func(map[string]any)) map[string]any {
+	now := time.Now()
+	if p.Now != nil {
+		now = p.Now()
+	}
+	c := map[string]any{"iss": p.Issuer, "aud": p.ClientID, "sub": sub, "jti": jti, "iat": now.Unix(), "exp": now.Add(2 * time.Minute).Unix(), "events": events}
+	if edit != nil {
+		edit(c)
+	}
+	return c
 }
 
 // Label is how the picking page names the identity.
@@ -72,8 +119,10 @@ type Provider struct {
 	Issuer       string
 	ClientID     string
 	ClientSecret string
-	// Telegram shapes the claims as Telegram does.
-	Telegram bool
+	// Telegram shapes the claims as Telegram does, and Asterfield as the
+	// Asterfield account does.
+	Telegram   bool
+	Asterfield bool
 	// Now is the clock of the tokens it issues.
 	Now func() time.Time
 
@@ -255,6 +304,9 @@ func (p *Provider) back(w http.ResponseWriter, r *http.Request, q url.Values, wh
 	}
 	out := to.Query()
 	out.Set("state", q.Get("state"))
+	if p.Asterfield {
+		out.Set("iss", p.Issuer)
+	}
 	if who == nil {
 		out.Set("error", "access_denied")
 	} else {
@@ -277,6 +329,9 @@ func (p *Provider) showPick(w http.ResponseWriter, q url.Values) {
 	name := "Google"
 	if p.Telegram {
 		name = "Telegram"
+	}
+	if p.Asterfield {
+		name = "Asterfield account"
 	}
 	var b strings.Builder
 	b.WriteString(`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width">` +
@@ -357,7 +412,11 @@ func (p *Provider) serveToken(w http.ResponseWriter, r *http.Request) {
 	claims := map[string]any{
 		"iss": p.Issuer, "aud": p.ClientID, "iat": now.Unix(), "exp": now.Add(time.Hour).Unix(), "nonce": c.nonce,
 	}
-	if p.Telegram {
+	if p.Asterfield {
+		for k, v := range c.who.AsterfieldClaims() {
+			claims[k] = v
+		}
+	} else if p.Telegram {
 		sub := c.who.Sub
 		if sub == "" {
 			sub = "tg-opaque-" + strconv.FormatInt(c.who.ID*7919, 36)

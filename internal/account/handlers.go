@@ -72,7 +72,7 @@ func (s *Service) redirect(w http.ResponseWriter, r *http.Request, to string) {
 // back with it.
 func (s *Service) result(w http.ResponseWriter, r *http.Request, f flow, code string, err error) {
 	provider := f.Provider
-	if provider != db.KindTelegram && provider != db.KindGoogle {
+	if provider != db.KindTelegram && provider != db.KindGoogle && provider != db.ViaAsterfield {
 		// The path's, which anyone can write.
 		provider = "other"
 	}
@@ -106,6 +106,10 @@ func (s *Service) begin(ctx context.Context, p Provider, f flow) (string, flow, 
 // start signs the browser in: to the provider, and back to callback.
 func (s *Service) start(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("provider")
+	if s.cfg.Asterfield != nil && (name == db.KindTelegram || name == db.KindGoogle) {
+		// A button on a page from before: both are in the Asterfield account.
+		name = db.ViaAsterfield
+	}
 	back := safeReturnTo(r.URL.Query().Get("return_to"))
 	f := flow{Provider: name, Intent: intentLogin, ReturnTo: back}
 	if !s.authLimit.allow(clientIP(r)) {
@@ -132,6 +136,9 @@ func (s *Service) start(w http.ResponseWriter, r *http.Request) {
 		s.result(w, r, f, codeFailed, err)
 		return
 	}
+	if _, err := r.Cookie(OutCookie); err == nil && name == db.ViaAsterfield {
+		to = askAgain(to)
+	}
 	s.redirect(w, r, to)
 }
 
@@ -156,6 +163,11 @@ func (s *Service) link(w http.ResponseWriter, r *http.Request) {
 	}
 	if !s.acctLimit.allow(v.AccountID) {
 		writeError(w, http.StatusTooManyRequests, codeRateLimited)
+		return
+	}
+	if page := s.accountPage(); page != "" {
+		// From a page loaded before: sign-ins are connected there now.
+		writeJSON(w, http.StatusOK, map[string]string{"url": page})
 		return
 	}
 	name := r.PathValue("provider")
@@ -209,6 +221,12 @@ func (s *Service) callback(w http.ResponseWriter, r *http.Request) {
 		s.result(w, r, f, codeFailed, errors.New("state does not match"))
 		return
 	}
+	// The Asterfield account names itself in its answer (RFC 9207): one
+	// sign-in's code cannot be passed off as another's.
+	if name == db.ViaAsterfield && q.Get("iss") != s.cfg.AsterfieldIssuer {
+		s.result(w, r, f, codeFailed, errors.New("the answer names another issuer"))
+		return
+	}
 	ctx := r.Context()
 	if f.Ticket == "" {
 		h, ok := sessionHash(r)
@@ -251,6 +269,10 @@ func (s *Service) callback(w http.ResponseWriter, r *http.Request) {
 		s.result(w, r, f, code, err)
 		return
 	}
+	if name == db.ViaAsterfield {
+		s.finishAsterfield(w, r, f, tok)
+		return
+	}
 	id, err := s.identity(ctx, name, tok)
 	if err != nil {
 		s.result(w, r, f, codeFailed, err)
@@ -281,17 +303,26 @@ func (s *Service) identity(ctx context.Context, provider string, tok *oidc.Token
 	if err != nil {
 		return db.Identity{}, err
 	}
-	known, err := s.cfg.Store.PersonKnown(ctx, u.ID)
-	if err != nil {
-		return db.Identity{}, err
-	}
-	if u, err = c.user(known); err != nil {
-		return db.Identity{}, err
-	}
-	if err := s.cfg.Store.TouchPerson(ctx, u); err != nil {
+	if err := s.touchTelegram(ctx, c); err != nil {
 		return db.Identity{}, err
 	}
 	return db.Identity{Kind: db.KindTelegram, TelegramUserID: u.ID}, nil
+}
+
+// touchTelegram puts the Telegram person of a sign-in in core.
+func (s *Service) touchTelegram(ctx context.Context, c telegramClaims) error {
+	u, err := c.user(false)
+	if err != nil {
+		return err
+	}
+	known, err := s.cfg.Store.PersonKnown(ctx, u.ID)
+	if err != nil {
+		return err
+	}
+	if u, err = c.user(known); err != nil {
+		return err
+	}
+	return s.cfg.Store.TouchPerson(ctx, u)
 }
 
 func (s *Service) finishLogin(w http.ResponseWriter, r *http.Request, f flow, id db.Identity) {
@@ -304,16 +335,26 @@ func (s *Service) finishLogin(w http.ResponseWriter, r *http.Request, f flow, id
 		s.result(w, r, f, codeFailed, err)
 		return
 	}
-	if err := s.rotate(ctx, w, r, acc.ID, id.Kind); err != nil {
+	s.signedIn(w, r, f, acc, created, guest, id.Kind, "", codeOK)
+}
+
+// signedIn starts the session of a finished sign-in and sends the browser
+// back. sub is the person's in the Asterfield account, when it came of there.
+func (s *Service) signedIn(w http.ResponseWriter, r *http.Request, f flow, acc db.Account, created bool, guest, via, sub, code string) {
+	ctx := r.Context()
+	if err := s.rotate(ctx, w, r, acc.ID, via, sub); err != nil {
 		s.result(w, r, f, codeFailed, err)
 		return
+	}
+	if _, err := r.Cookie(OutCookie); err == nil {
+		clearCookie(w, OutCookie)
 	}
 	if guest != "" {
 		if n, ok, err := s.cfg.Store.GuestOf(ctx, guest); err != nil || created || !ok || n == 0 {
 			ClearGuest(w)
 		}
 	}
-	s.result(w, r, f, codeOK, nil)
+	s.result(w, r, f, code, nil)
 }
 
 func (s *Service) finishLink(w http.ResponseWriter, r *http.Request, f flow, id db.Identity) {
@@ -356,15 +397,15 @@ func (s *Service) finishLink(w http.ResponseWriter, r *http.Request, f flow, id 
 	// browser proved only the new one, and when it is signed in to another
 	// account it stays there.
 	v := s.viewerOf(r)
-	via := id.Kind
+	via, sub := id.Kind, ""
 	if f.Ticket == "" && v.AccountID == f.Account && v.Via != "" {
-		via = v.Via
+		via, sub = v.Via, v.sub
 	}
 	if f.Ticket != "" && v.SignedIn() && v.AccountID != f.Account {
 		s.result(w, r, f, codeLinked, nil)
 		return
 	}
-	if err := s.rotate(ctx, w, r, f.Account, via); err != nil {
+	if err := s.rotate(ctx, w, r, f.Account, via, sub); err != nil {
 		s.result(w, r, f, codeFailed, err)
 		return
 	}
@@ -377,7 +418,7 @@ func (s *Service) finishLink(w http.ResponseWriter, r *http.Request, f flow, id 
 
 // rotate ends the browser's session, if it has one, and starts a new one
 // for the account: the token after a sign-in or a link is always new.
-func (s *Service) rotate(ctx context.Context, w http.ResponseWriter, r *http.Request, accountID, via string) error {
+func (s *Service) rotate(ctx context.Context, w http.ResponseWriter, r *http.Request, accountID, via, sub string) error {
 	if h, ok := sessionHash(r); ok {
 		if err := s.cfg.Store.DeleteSession(ctx, h); err != nil {
 			return err
@@ -388,7 +429,7 @@ func (s *Service) rotate(ctx context.Context, w http.ResponseWriter, r *http.Req
 	now := s.now()
 	token := newToken()
 	expires := now.Add(SessionLife)
-	if err := s.cfg.Store.CreateSession(ctx, db.Session{Hash: hashToken(token), AccountID: accountID, Via: via, Created: now, Expires: expires}); err != nil {
+	if err := s.cfg.Store.CreateSession(ctx, db.Session{Hash: hashToken(token), AccountID: accountID, Via: via, AsterfieldSub: sub, Created: now, Expires: expires}); err != nil {
 		return err
 	}
 	s.setSession(w, token, expires)
@@ -433,6 +474,7 @@ func (s *Service) logout(w http.ResponseWriter, r *http.Request) {
 		s.forget(h)
 	}
 	clearCookie(w, SessionCookie)
+	s.markOut(w)
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
@@ -459,6 +501,7 @@ func (s *Service) logoutAll(w http.ResponseWriter, r *http.Request) {
 	}
 	s.forgetAccount(v.AccountID)
 	clearCookie(w, SessionCookie)
+	s.markOut(w)
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
@@ -492,7 +535,9 @@ func (s *Service) subject(r *http.Request) (accountID string, fromApp bool, ok b
 // newTicket is the Mini App's way to Google, which refuses to sign in
 // inside Telegram: a ticket good once for five minutes, and the site's
 // address that takes it in the phone's browser. The ticket travels in the
-// fragment, which no server and no log sees.
+// fragment, which no server and no log sees. With the Asterfield account no
+// ticket is needed: the person signs in there with Telegram and connects
+// Google, so the address is its page, for a Mini App opened before too.
 func (s *Service) newTicket(w http.ResponseWriter, r *http.Request) {
 	u, ok := s.miniApp(r)
 	if !ok {
@@ -501,6 +546,10 @@ func (s *Service) newTicket(w http.ResponseWriter, r *http.Request) {
 	}
 	if !s.ticketLimit.allow(itoa(u.ID)) {
 		writeError(w, http.StatusTooManyRequests, codeRateLimited)
+		return
+	}
+	if page := s.accountPage(); page != "" {
+		writeJSON(w, http.StatusOK, map[string]string{"url": page})
 		return
 	}
 	if s.cfg.Google == nil {
@@ -637,7 +686,10 @@ type meAccount struct {
 type meResponse struct {
 	// Available are the sign-ins this server has keys for.
 	Available map[string]bool `json:"available"`
-	Account   *meAccount      `json:"account"`
+	// Asterfield is the page of the Asterfield account, where the ways to
+	// sign in are, when it is this server's way in.
+	Asterfield string     `json:"asterfield,omitempty"`
+	Account    *meAccount `json:"account"`
 	// Guest is set for a signed-in browser whose guest has answers no
 	// account has taken: the page asks whether to take them in.
 	Guest *struct {
@@ -654,7 +706,7 @@ func (s *Service) me(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal")
 		return
 	}
-	resp := meResponse{Available: s.Available()}
+	resp := meResponse{Available: s.Available(), Asterfield: s.accountPage()}
 	if !ok {
 		if r.Header.Get("Authorization") != "" && !fromApp {
 			writeError(w, http.StatusUnauthorized, "unauthorized")
@@ -762,6 +814,10 @@ func (s *Service) unlink(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "bad_request")
 		return
 	}
+	if s.cfg.Asterfield != nil {
+		writeError(w, http.StatusConflict, codeMoved)
+		return
+	}
 	kind := r.PathValue("provider")
 	if kind != db.KindTelegram && kind != db.KindGoogle {
 		writeError(w, http.StatusNotFound, "not_linked")
@@ -801,7 +857,7 @@ func (s *Service) unlink(w http.ResponseWriter, r *http.Request) {
 		if kind == db.KindGoogle {
 			other = db.KindTelegram
 		}
-		if err := s.rotate(ctx, w, r, accID, other); err != nil {
+		if err := s.rotate(ctx, w, r, accID, other, ""); err != nil {
 			s.log.Error("unlink", "error", errClass(err))
 		}
 	}
@@ -841,6 +897,7 @@ func (s *Service) deleteAccount(w http.ResponseWriter, r *http.Request) {
 	if !fromApp {
 		clearCookie(w, SessionCookie)
 		ClearGuest(w)
+		s.markOut(w)
 	}
 	s.log.Info("delete account", "result", codeOK)
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})

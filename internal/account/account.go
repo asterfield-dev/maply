@@ -4,7 +4,8 @@
 // (docs/design.md, "Accounts on the site"). An account has at most one
 // Telegram sign-in and one Google sign-in; both go through this server by
 // OpenID Connect with PKCE (internal/oidc), with no script of theirs on the
-// page.
+// page. When the Asterfield account is set it is the one way in, and the
+// sign-ins are connected and removed there (asterfield.go).
 //
 //   - A session is 256 random bits in the `__Host-maply_session` cookie; the
 //     database keeps only their SHA-256. It lasts 90 days from the sign-in and
@@ -80,6 +81,8 @@ type Store interface {
 	Link(ctx context.Context, accountID string, id db.Identity, rules db.Rules) (db.LinkResult, error)
 	LinkOnly(ctx context.Context, accountID string, id db.Identity, rules db.Rules) (db.LinkResult, error)
 	Unlink(ctx context.Context, accountID, kind string) error
+	SignInAsterfield(ctx context.Context, p db.AsterfieldPerson, guest string, rules db.Rules) (db.Account, db.AsterfieldResult, error)
+	ApplyAsterfield(ctx context.Context, ev db.AsterfieldEvent, rules db.Rules) (fresh bool, err error)
 	AdoptGuest(ctx context.Context, accountID, guest string, rules db.Rules) (int, error)
 	DeleteAccount(ctx context.Context, accountID, guest string) error
 	AccountOf(ctx context.Context, id db.Identity) (db.Account, bool, error)
@@ -123,6 +126,11 @@ type Config struct {
 	Store    Store
 	Telegram Provider
 	Google   Provider
+	// Asterfield is the Asterfield account at AsterfieldIssuer. When it is
+	// set it is the site's one sign-in; the two above finish only what was
+	// begun with them before.
+	Asterfield       AsterfieldProvider
+	AsterfieldIssuer string
 	// Key signs the sign-in cookie.
 	Key []byte
 	// InitData checks the Mini App's requests.
@@ -155,6 +163,7 @@ type Service struct {
 	authLimit   *limiter
 	ticketLimit *limiter
 	acctLimit   *limiter
+	eventLimit  *limiter
 }
 
 type cached struct {
@@ -174,6 +183,9 @@ func New(cfg Config) *Service {
 	s.authLimit = newLimiter(20, time.Minute, s.now)
 	s.ticketLimit = newLimiter(5, time.Minute, s.now)
 	s.acctLimit = newLimiter(10, time.Minute, s.now)
+	// The Asterfield account sends from one address for everybody. Checking a
+	// token is cheap, and one with an unknown key makes maply ask for the keys.
+	s.eventLimit = newLimiter(300, time.Minute, s.now)
 	return s
 }
 
@@ -193,12 +205,21 @@ func (s *Service) provider(name string) Provider {
 		if s.cfg.Google != nil {
 			return s.cfg.Google
 		}
+	case db.ViaAsterfield:
+		if s.cfg.Asterfield != nil {
+			return s.cfg.Asterfield
+		}
 	}
 	return nil
 }
 
-// Available reports which sign-ins are configured.
+// Available reports which sign-ins are configured. The Asterfield account
+// has both Telegram and Google, and their addresses here lead to it: a page
+// loaded before it was set goes on working.
 func (s *Service) Available() map[string]bool {
+	if s.cfg.Asterfield != nil {
+		return map[string]bool{db.KindTelegram: true, db.KindGoogle: true, db.ViaAsterfield: true}
+	}
 	return map[string]bool{db.KindTelegram: s.cfg.Telegram != nil, db.KindGoogle: s.cfg.Google != nil}
 }
 
@@ -207,6 +228,7 @@ func (s *Service) Available() map[string]bool {
 //	GET    /auth/{provider}/start?return_to=   sign in
 //	POST   /auth/{provider}/link               {url} to link to the session's account
 //	GET    /auth/{provider}/callback           the provider's redirect back
+//	POST   /auth/asterfield/events             what the Asterfield account tells
 //	POST   /auth/logout, /auth/logout/all      out here, or everywhere
 //	POST   /auth/ticket, /auth/ticket/confirm  the Mini App's ticket: whose, then use it
 //	GET    /api/me                             the account and the browser's guest
@@ -227,6 +249,7 @@ func (s *Service) routes() http.Handler {
 	mux.HandleFunc("GET /auth/{provider}/start", s.start)
 	mux.HandleFunc("POST /auth/{provider}/link", s.link)
 	mux.HandleFunc("GET /auth/{provider}/callback", s.callback)
+	mux.HandleFunc("POST /auth/asterfield/events", s.events)
 	mux.HandleFunc("POST /auth/logout", s.logout)
 	mux.HandleFunc("POST /auth/logout/all", s.logoutAll)
 	mux.HandleFunc("POST /auth/ticket", s.peekTicket)
@@ -257,6 +280,8 @@ type Viewer struct {
 	// account has Google.
 	hash   [32]byte
 	google bool
+	// sub is whose Asterfield sign-in the session came of.
+	sub string
 }
 
 // SignedIn reports whether the viewer has an account.
@@ -311,7 +336,7 @@ func (s *Service) viewer(r *http.Request) (Viewer, error) {
 		}
 		if found {
 			return Viewer{AccountID: sa.AccountID, TelegramUserID: sa.Account.TelegramUserID, Player: sa.Account.Player,
-				Via: sa.Via, hash: hash, google: sa.Account.Has(db.KindGoogle)}, nil
+				Via: sa.Via, hash: hash, google: sa.Account.Has(db.KindGoogle), sub: sa.AsterfieldSub}, nil
 		}
 	}
 	guest := GuestID(r)

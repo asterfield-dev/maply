@@ -3,7 +3,8 @@
 // Package oidc signs a browser in with an OpenID Connect provider through
 // the server: the authorization code flow with PKCE S256, a state and a
 // nonce on every sign-in, and the id_token checked here. maply uses it for
-// Telegram (oauth.telegram.org) and Google; neither gets a script on the page.
+// the Asterfield account, and for Telegram (oauth.telegram.org) and Google
+// without it; none gets a script on the page.
 //
 // The caller keeps the state, the nonce and the verifier between the two
 // legs and compares the state itself; Exchange checks the nonce, because

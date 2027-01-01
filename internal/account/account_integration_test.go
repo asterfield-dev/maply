@@ -26,6 +26,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -49,9 +50,13 @@ type stand struct {
 	srv      *httptest.Server
 	telegram *oidctest.Provider
 	google   *oidctest.Provider
-	logs     *lockedBuffer
-	clock    time.Time
-	clockMu  sync.Mutex
+	// asterfield is the fake Asterfield account, once a test turned it on.
+	asterfield *oidctest.Provider
+	cfg        account.Config
+	h          atomic.Pointer[http.Handler]
+	logs       *lockedBuffer
+	clock      time.Time
+	clockMu    sync.Mutex
 }
 
 type lockedBuffer struct {
@@ -114,7 +119,7 @@ func setup(t *testing.T) *stand {
 		t.Fatal(err)
 	}
 	for _, stmt := range []string{
-		`TRUNCATE maply.session, maply.link_ticket, maply.account, maply.job, maply.chat_round, maply.guess, maply.site_guess, maply.site_player, maply.chat_settings, maply.round, maply.place, maply.day_closed, maply.free_game CASCADE`,
+		`TRUNCATE maply.session, maply.link_ticket, maply.account, maply.job, maply.chat_round, maply.guess, maply.site_guess, maply.site_player, maply.chat_settings, maply.round, maply.place, maply.day_closed, maply.free_game, maply.asterfield_event CASCADE`,
 		`TRUNCATE core.person, core.chat CASCADE`,
 		`TRUNCATE core.language_observation`,
 	} {
@@ -127,17 +132,24 @@ func setup(t *testing.T) *stand {
 		t.Fatal(err)
 	}
 	s := &stand{t: t, store: store, pool: pool, logs: &lockedBuffer{}, clock: time.Now()}
-	var h http.Handler
-	s.srv = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { h.ServeHTTP(w, r) }))
+	s.srv = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { (*s.h.Load()).ServeHTTP(w, r) }))
 	t.Cleanup(s.srv.Close)
 	s.telegram = oidctest.Start(t, "7000001", "tg-secret-DO-NOT-LOG", true)
 	s.google = oidctest.Start(t, "g-client", "g-secret-DO-NOT-LOG", false)
-	s.svc = account.New(account.Config{
+	s.cfg = account.Config{
 		Store: store, Key: []byte("flow-key"), InitData: auth.NewVerifier(botToken), Zones: zones, AppURL: s.srv.URL,
 		Log: slog.New(slog.NewTextHandler(s.logs, &slog.HandlerOptions{Level: slog.LevelDebug})), Now: s.now,
-	})
-	s.svc.SetTelegram(account.Telegram(s.telegram.Issuer, s.srv.URL, "7000001", "tg-secret-DO-NOT-LOG"))
-	s.svc.SetGoogle(account.Google(s.google.Issuer, s.srv.URL, "g-client", "g-secret-DO-NOT-LOG"))
+		Telegram: account.Telegram(s.telegram.Issuer, s.srv.URL, "7000001", "tg-secret-DO-NOT-LOG"),
+		Google:   account.Google(s.google.Issuer, s.srv.URL, "g-client", "g-secret-DO-NOT-LOG"),
+	}
+	s.restart(s.cfg)
+	return s
+}
+
+// restart serves a new service of cfg at the same address and on the same
+// database, as a deploy with another setting does.
+func (s *stand) restart(cfg account.Config) {
+	s.svc = account.New(cfg)
 	mux := http.NewServeMux()
 	mux.Handle("/auth/", s.svc.Middleware(s.svc.Handler()))
 	mux.Handle("/api/", s.svc.Middleware(s.svc.Handler()))
@@ -147,8 +159,8 @@ func setup(t *testing.T) *stand {
 		v, _ := account.ViewerFrom(r.Context())
 		_ = json.NewEncoder(w).Encode(map[string]any{"account": v.AccountID, "telegram": v.TelegramUserID, "player": v.Player})
 	})))
-	h = mux
-	return s
+	var h http.Handler = mux
+	s.h.Store(&h)
 }
 
 type browser struct {

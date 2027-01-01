@@ -453,3 +453,49 @@ func TestAnAccountIsDeletedThroughTheAPI(t *testing.T) {
 		t.Fatalf("accounts left = %d, %v", n, err)
 	}
 }
+
+// Signed in through the Asterfield account, a person with a Telegram is the
+// bot's player, with the one answer of the day. One without is a player of
+// the site, as with Google before.
+func TestAnAsterfieldAccountPlays(t *testing.T) {
+	hs := setup(t)
+	ctx := context.Background()
+	store := hs.srv.Store.(*db.Store)
+	oksana := initData(1, "Oksana", "uk", hs.payload(moscowGroup))
+	hs.expect("GET", "/api/today", oksana, "", http.StatusOK)
+	hs.expect("POST", "/api/guess", oksana, `{"lat":49.8,"lon":24}`, http.StatusOK)
+	hs.signIn(1, "Oksana") // makes the service, and her account of before
+
+	in := func(token string, p db.AsterfieldPerson) {
+		t.Helper()
+		acc, _, err := store.SignInAsterfield(ctx, p, "", db.Rules{
+			Open:     func(round.Date) bool { return true },
+			Deadline: func(context.Context, int64, round.Date) (time.Time, error) { return hs.now, nil },
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := store.CreateSession(ctx, db.Session{Hash: sha256.Sum256([]byte(token)), AccountID: acc.ID, Via: db.ViaAsterfield, AsterfieldSub: p.Sub,
+			Created: hs.now, Expires: hs.now.Add(account.SessionLife)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	hers, googles := strings.Repeat("P", 43), strings.Repeat("G", 43)
+	in(hers, db.AsterfieldPerson{Sub: "ast-1", TelegramIDs: []int64{1}, GoogleSubs: []string{}})
+	in(googles, db.AsterfieldPerson{Sub: "ast-2", GoogleSubs: []string{"g-2"}})
+
+	body := hs.siteExpect("GET", "/api/today?lang=uk", hers, "", http.StatusOK)
+	var td todayResponse
+	if err := json.Unmarshal([]byte(body), &td); err != nil {
+		t.Fatal(err)
+	}
+	if td.Answer == nil || td.Answer.Lat != 49.8 {
+		t.Fatalf("today through Asterfield = %s: the bot's answer is not there", body)
+	}
+	hs.siteExpect("POST", "/api/guess", hers, `{"lat":1,"lon":2}`, http.StatusConflict)
+	// Nothing of Telegram is open to the account that has none.
+	hs.siteExpect("GET", "/api/today", googles, "", http.StatusUnauthorized)
+	if body := hs.siteExpect("GET", "/api/site/today?tz=Europe/Kyiv", googles, "", http.StatusOK); leaks(body) {
+		t.Fatalf("the site's today = %s", body)
+	}
+}
