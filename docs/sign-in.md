@@ -153,9 +153,9 @@ opens with either Google then.
   and the old link buttons answer with the account's address, so a page opened
   before works, and a ticket or a sign-in under way comes to its end.
 - A Telegram or Google that was linked in maply and that the account does not
-  know has a row of its own on the accounts page, with "Unlink". The account
-  could not remove it, and it would stay a way in. What the account does know
-  is removed there: here the answer is `409 moved`.
+  know is the first thing on the accounts page, on a white plate with "Unlink".
+  The account could not remove it, and it would stay a way in. What the
+  account does know is removed there: here the answer is `409 moved`.
 
 ### Signing out
 

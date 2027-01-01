@@ -43,6 +43,10 @@
 .acct-p .a, .acct-row .a { fill: currentColor; }
 .acct-row button, .acct-row a { padding: 8px 12px; border: 1px solid var(--ink-muted); font: 700 12px/1 var(--label); letter-spacing: .1em; text-transform: uppercase; text-decoration: none; color: var(--ink); }
 .acct-row button.on, .acct-row a.on { background: var(--panel); color: var(--on-panel); border-color: var(--panel); }
+.acct-odd { background: var(--panel); color: var(--on-panel); }
+.acct-row .acct-why { white-space: normal; }
+.acct-odd span { color: inherit; }
+.acct-odd button { background: var(--on-panel); color: var(--panel); border-color: var(--on-panel); }
 .acct-row .off { color: var(--ink-muted); font-size: 13px; }
 .acct-wide { display: block; width: 100%; text-align: start; margin-top: 8px; padding: 12px; background: var(--field-deep); color: var(--ink); text-decoration: none; font: 500 16px/1.2 var(--text); }
 .acct-del { color: var(--speed); }

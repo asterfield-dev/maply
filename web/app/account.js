@@ -180,19 +180,20 @@ function drawAccounts() {
   const a = ME.account || (inTg ? { telegram: tgSelf(), google: false } : null);
   if (!a) { closeDays(); acctDialog(); return; }
   const linked = { telegram: !!a.telegram, google: !!a.google }, both = linked.telegram && linked.google;
-  // With the Asterfield account only what it does not know is unlinked here (a.here).
+  // With the Asterfield account only what it does not know is unlinked here (a.here). Whoever has that sign-in opens
+  // this account, and nothing but this page says so: it comes first, on a white plate.
   const can = (p) => ME.asterfield ? (a.here || []).includes(p) : both && !(inTg && p === "telegram");
-  const row = (p, logo, what) => '<div class="acct-row">' + logo + '<div><b>' + BRAND[p] + '</b><span lang="' + nameLang() + '">' + esc(what) + '</span></div>' +
+  const row = (p, logo, what, odd) => '<div class="acct-row' + (odd ? " acct-odd" : "") + '">' + logo + '<div><b>' + BRAND[p] + '</b>' + (what ? '<span lang="' + nameLang() + '">' + esc(what) + '</span>' : '') +
+    (odd ? '<span class="acct-why">' + esc(T("acct.ast_here")) + '</span>' : '') + '</div>' +
     (linked[p] ? (can(p) ? '<button data-unlink="' + p + '">' + esc(T("acct.unlink")) + '</button>' : '')
       : ME.available[p] ? '<button class="on" data-link="' + p + '">' + esc(T("acct.link")) + '</button>' : '<span class="off">' + esc(T("acct.auth.unavailable")) + '</span>') + '</div>';
   const note = (k) => '<p class="sh-sub">' + esc(T("acct." + k)) + '</p>';
   const ownNotes = () => (!inTg && !both && (linked.telegram || linked.google) ? note("last_one") : "") +
     (inTg && !linked.google && ME.available.google ? note("open_browser") : "") + (linked.google ? note("google_revoke") : "");
   let html = ME.asterfield
-    ? '<div class="acct-row">' + AST_LOGO + '<div><b>' + esc(T("acct.asterfield")) + '</b><span lang="' + nameLang() + '">' + esc(a.telegram ? tgName(a.telegram) : T("acct.google_account")) + '</span></div>' +
-      '<a class="on" id="acctAst" href="' + esc(ME.asterfield) + '" target="_blank" rel="noopener">' + esc(T("acct.ast_open")) + '</a></div>' + note("ast_manage") +
-      (can("telegram") ? row("telegram", TG_LOGO, tgName(a.telegram)) + note("ast_here") : "") +
-      (can("google") ? row("google", G_LOGO, T("acct.linked")) + note("ast_here") : "")
+    ? (can("telegram") ? row("telegram", TG_LOGO, tgName(a.telegram), true) : "") + (can("google") ? row("google", G_LOGO, "", true) : "") +
+      '<div class="acct-row">' + AST_LOGO + '<div><b>' + esc(T("acct.asterfield")) + '</b><span lang="' + nameLang() + '">' + esc(a.telegram ? tgName(a.telegram) : T("acct.google_account")) + '</span></div>' +
+      '<a class="on" id="acctAst" href="' + esc(ME.asterfield) + '" target="_blank" rel="noopener">' + esc(T("acct.ast_open")) + '</a></div>' + note("ast_manage")
     : row("telegram", TG_LOGO, linked.telegram ? tgName(a.telegram) : T("acct.not_linked")) +
       row("google", G_LOGO, linked.google ? T("acct.linked") : T("acct.not_linked")) + ownNotes();
   if (!inTg && linked.telegram && TODAY && TODAY.bot) html += '<a class="acct-wide" href="https://t.me/' + encodeURIComponent(TODAY.bot) + '" target="_blank" rel="noopener">' + esc(T("acct.get_post")) + ' ' + fwd() + '</a>';

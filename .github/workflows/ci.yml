@@ -51,7 +51,7 @@ jobs:
       - name: Test
         run: go test -race ./...
       - name: Test panorama wheel zoom
-        run: node --test web/pano_wheel.test.cjs
+        run: node --test web/*.test.cjs
 
   database:
     name: Database tests

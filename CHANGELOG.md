@@ -23,10 +23,11 @@ See [`docs/versioning.md`](docs/versioning.md) for what the numbers mean and
   the name and the days they had, a guest keeps the game they played before
   signing in, and nobody is signed out. If a person's Telegram and Google were
   two maply accounts, signing in makes them one, and no finished day changes.
-  A Telegram or Google removed there opens nothing in maply any more. Signing
-  out of maply signs out of that account in the browser too, and signing out
-  everywhere there ends every sign-in here. `/privacy` and `/about` say what
-  maply gets from it, in all sixteen languages.
+  A Telegram or Google removed there opens nothing in maply any more, and one
+  that is linked in maply alone comes first on the accounts page, with "Unlink".
+  Signing out of maply signs out of that account in the browser too, and
+  signing out everywhere there ends every sign-in here. `/privacy` and `/about`
+  say what maply gets from it, in all sixteen languages.
 - For the operator: migrations 033 and 034 add three tables and two columns
   and drop one check, so the version before runs on the same database.
   The new settings are `ASTERFIELD_ISSUER`, `ASTERFIELD_CLIENT_ID` and
