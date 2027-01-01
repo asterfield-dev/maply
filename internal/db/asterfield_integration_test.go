@@ -554,16 +554,50 @@ func TestAsterfieldOlderNewsComesLast(t *testing.T) {
 		t.Errorf("an older sign-in = %v", err)
 	}
 	same("an older sign-in")
-	// Two that became one have the newest of both.
+	// Two that became one have a newer one than both had.
 	enter(t, s, AsterfieldPerson{Sub: "other", TelegramIDs: []int64{2}, Version: 9}, "", closedRules)
-	told(t, s, AsterfieldEvent{Kind: AsterfieldMerged, Person: AsterfieldPerson{Sub: "s"}, From: "other"}, closedRules)
-	was.Version = 8
+	told(t, s, AsterfieldEvent{Kind: AsterfieldMerged, Person: AsterfieldPerson{Sub: "s", TelegramIDs: []int64{1, 2}, GoogleSubs: []string{}, Version: 10}, From: "other"}, closedRules)
+	was.Version = 9
 	told(t, s, AsterfieldEvent{Kind: AsterfieldIdentities, Person: was}, closedRules)
 	same("older news of one that was joined")
-	was.Version = 10
+	was.Version = 11
 	told(t, s, AsterfieldEvent{Kind: AsterfieldIdentities, Person: was}, closedRules)
 	if got, _, _ := s.AccountByID(ctx, a.ID); got.GoogleSub != "g" {
 		t.Errorf("newer news: %+v", got)
+	}
+}
+
+// Two became one in Asterfield, a Google was removed there, and maply hears of
+// the second thing first. The game of the Google is the person's, and the
+// Google opens nothing, whenever the news of the merge was written.
+func TestAsterfieldMergeComesLast(t *testing.T) {
+	ctx := context.Background()
+	is := AsterfieldPerson{Sub: "stays", TelegramIDs: []int64{1}, GoogleSubs: []string{}, Version: 6}
+	before := is
+	before.GoogleSubs, before.Version = []string{"g"}, 5
+	for name, said := range map[string]AsterfieldPerson{"from before the Google went": before, "as it is": is} {
+		t.Run(name, func(t *testing.T) {
+			s := testStore(t)
+			threePeople(t, s)
+			exec(t, s, `INSERT INTO maply.site_player (id) VALUES ($1)`, guestA)
+			a, _ := enter(t, s, AsterfieldPerson{Sub: "stays", TelegramIDs: []int64{1}, Version: 4}, "", closedRules)
+			enter(t, s, AsterfieldPerson{Sub: "goes", GoogleSubs: []string{"g"}, Version: 1}, guestA, closedRules)
+			told(t, s, AsterfieldEvent{Kind: AsterfieldIdentities, Person: is}, closedRules)
+			told(t, s, AsterfieldEvent{Kind: AsterfieldMerged, Person: said, From: "goes"}, closedRules)
+			got, ok, err := s.AccountByID(ctx, a.ID)
+			if err != nil || !ok || got.TelegramUserID != 1 || got.GoogleSub != "" {
+				t.Errorf("the account = %+v %v %v", got, ok, err)
+			}
+			if players, _ := s.AccountPlayers(ctx, a.ID); len(players) != 1 || countOf(t, s, `SELECT count(*) FROM maply.account`) != 1 {
+				t.Errorf("players %v", players)
+			}
+			if n := countOf(t, s, `SELECT count(*) FROM maply.asterfield_link WHERE sub = 'stays' AND google_subs = '{}' AND version = 6`); n != 1 {
+				t.Error("the link is not what Asterfield said last")
+			}
+			if acc, _ := enter(t, s, AsterfieldPerson{Sub: "somebody", GoogleSubs: []string{"g"}}, "", closedRules); acc.ID == a.ID {
+				t.Error("the Google that was removed opens the account")
+			}
+		})
 	}
 }
 
@@ -703,7 +737,10 @@ func TestAsterfieldStrangersInAnAccount(t *testing.T) {
 
 func TestAsterfieldAccountsMerged(t *testing.T) {
 	ctx := context.Background()
-	merged := AsterfieldEvent{Kind: AsterfieldMerged, Person: AsterfieldPerson{Sub: "stays"}, From: "goes"}
+	merged := func(stays, goes AsterfieldPerson) AsterfieldEvent {
+		return AsterfieldEvent{Kind: AsterfieldMerged, From: "goes", Person: AsterfieldPerson{Sub: "stays", TelegramIDs: append(slices.Clone(stays.TelegramIDs), goes.TelegramIDs...),
+			GoogleSubs: append(slices.Clone(stays.GoogleSubs), goes.GoogleSubs...)}}
+	}
 	for _, c := range []struct {
 		name        string
 		stays, goes AsterfieldPerson
@@ -723,7 +760,7 @@ func TestAsterfieldAccountsMerged(t *testing.T) {
 			b, _ := enter(t, s, c.goes, guestB, closedRules)
 			browserOf(t, s, 1, a.ID, ViaAsterfield, "stays")
 			browserOf(t, s, 2, b.ID, ViaAsterfield, "goes")
-			told(t, s, merged, closedRules)
+			told(t, s, merged(c.stays, c.goes), closedRules)
 
 			now, _ := enter(t, s, AsterfieldPerson{Sub: "stays", TelegramIDs: append(slices.Clone(c.stays.TelegramIDs), c.goes.TelegramIDs...),
 				GoogleSubs: append(slices.Clone(c.stays.GoogleSubs), c.goes.GoogleSubs...)}, "", closedRules)
@@ -747,14 +784,14 @@ func TestAsterfieldAccountsMerged(t *testing.T) {
 		s := testStore(t)
 		b, _ := enter(t, s, AsterfieldPerson{Sub: "goes", GoogleSubs: []string{"g"}}, "", closedRules)
 		browserOf(t, s, 2, b.ID, ViaAsterfield, "goes")
-		told(t, s, merged, closedRules)
+		told(t, s, merged(AsterfieldPerson{}, AsterfieldPerson{GoogleSubs: []string{"g"}}), closedRules)
 		if acc, _ := enter(t, s, AsterfieldPerson{Sub: "stays", GoogleSubs: []string{"g"}}, "", closedRules); acc.ID != b.ID || sees(t, s, 2) != "" {
 			t.Fatalf("= %+v", acc)
 		}
 	})
 	t.Run("neither was here", func(t *testing.T) {
 		s := testStore(t)
-		told(t, s, merged, closedRules)
+		told(t, s, merged(AsterfieldPerson{}, AsterfieldPerson{GoogleSubs: []string{"g"}}), closedRules)
 		if n := countOf(t, s, `SELECT count(*) FROM maply.asterfield_link`); n != 0 {
 			t.Fatalf("%d subs", n)
 		}
@@ -777,7 +814,7 @@ func TestAMergeSignsOutInAnyOrder(t *testing.T) {
 		now := AsterfieldPerson{Sub: "stays", TelegramIDs: append(slices.Clone(c.stays.TelegramIDs), c.goes.TelegramIDs...),
 			GoogleSubs: append([]string{}, append(slices.Clone(c.stays.GoogleSubs), c.goes.GoogleSubs...)...)}
 		events := map[string]AsterfieldEvent{
-			"merged":     {Kind: AsterfieldMerged, Person: AsterfieldPerson{Sub: "stays"}, From: "goes"},
+			"merged":     {Kind: AsterfieldMerged, Person: now, From: "goes"},
 			"logout":     {Kind: AsterfieldSignOut, Person: AsterfieldPerson{Sub: "stays"}},
 			"identities": {Kind: AsterfieldIdentities, Person: now},
 		}
@@ -851,7 +888,7 @@ func TestAMergeSignsOutInAnyOrder(t *testing.T) {
 	t.Run("a sign-in of the other one on its way", func(t *testing.T) {
 		s := testStore(t)
 		enter(t, s, AsterfieldPerson{Sub: "goes", GoogleSubs: []string{"g"}}, "", closedRules)
-		told(t, s, AsterfieldEvent{Kind: AsterfieldMerged, Person: AsterfieldPerson{Sub: "stays"}, From: "goes"}, closedRules)
+		told(t, s, AsterfieldEvent{Kind: AsterfieldMerged, Person: AsterfieldPerson{Sub: "stays", GoogleSubs: []string{"g"}}, From: "goes"}, closedRules)
 		_, _, err := s.SignInAsterfield(ctx, AsterfieldSignIn{AsterfieldPerson: AsterfieldPerson{Sub: "goes", GoogleSubs: []string{"g"}}, At: at}, "", closedRules)
 		if !errors.Is(err, ErrSignedOut) {
 			t.Fatalf("= %v", err)

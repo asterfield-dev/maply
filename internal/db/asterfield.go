@@ -219,8 +219,9 @@ type AsterfieldEvent struct {
 	// ID is its jti; the same one a second time does nothing.
 	ID   string
 	Kind AsterfieldEventKind
-	// Person is who it is about, with their sign-ins for AsterfieldIdentities,
-	// and with those they had for an AsterfieldSignOut of everything.
+	// Person is who it is about, with their sign-ins for AsterfieldIdentities
+	// and AsterfieldMerged, and with those they had for an AsterfieldSignOut
+	// of everything.
 	Person AsterfieldPerson
 	// SID is the browser of an AsterfieldSignOut, empty for all of them.
 	SID string
@@ -238,9 +239,10 @@ func (s *Store) ApplyAsterfield(ctx context.Context, ev AsterfieldEvent, rules R
 		return false, errors.New("asterfield event: invalid")
 	}
 	sub := ev.Person.Sub
-	if main := mainOf(ev.Person.TelegramIDs); ev.Kind == AsterfieldIdentities && main != 0 {
-		if _, linked, err := linkOf(ctx, s.pool, sub); err != nil {
-			return false, err
+	if main := mainOf(ev.Person.TelegramIDs); (ev.Kind == AsterfieldIdentities || ev.Kind == AsterfieldMerged) && main != 0 {
+		var linked bool
+		if err := s.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM asterfield_link WHERE sub IN ($1, $2))`, sub, ev.From).Scan(&linked); err != nil {
+			return false, fmt.Errorf("asterfield event: %w", err)
 		} else if linked {
 			if err := s.meetPerson(ctx, main); err != nil {
 				return false, err
@@ -267,7 +269,7 @@ func (s *Store) ApplyAsterfield(ctx context.Context, ev AsterfieldEvent, rules R
 			}
 			return s.forget(ctx, tx, sub, rules)
 		case AsterfieldMerged:
-			return s.mergeSubs(ctx, tx, sub, ev.From, ev.At, rules)
+			return s.mergeSubs(ctx, tx, ev.Person, ev.From, ev.At, rules)
 		case AsterfieldIdentities:
 			// An older one that comes last says nothing new, and would put the
 			// person back to where they were.
@@ -768,13 +770,15 @@ func (s *Store) AsterfieldHas(ctx context.Context, accountID, kind, sub string) 
 	return has, nil
 }
 
-// mergeSubs makes the person from the person sub: two Asterfield accounts are
-// one, and sub is the one that stays. Their maply accounts become one too,
+// mergeSubs makes the person from the person p: two Asterfield accounts are
+// one, and p is the one that stays, with the sign-ins there are now. Their maply accounts become one too,
 // unless each has a Telegram: then the other one is that Telegram's as before.
-// Joining signs the person out of both. Of sub Asterfield says so in an event
+// What from had and p does not is gone since: maply may have heard of that
+// first. Joining signs the person out of both. Of p Asterfield says so in an event
 // of its own; the browsers of from end here, or they would be in the joined
 // account when that event came first.
-func (s *Store) mergeSubs(ctx context.Context, tx pgx.Tx, sub, from string, at time.Time, rules Rules) error {
+func (s *Store) mergeSubs(ctx context.Context, tx pgx.Tx, p AsterfieldPerson, from string, at time.Time, rules Rules) error {
+	sub := p.Sub
 	if from == "" || len(from) > 255 {
 		return errors.New("asterfield event: merged from nobody")
 	}
@@ -808,7 +812,14 @@ func (s *Store) mergeSubs(ctx context.Context, tx pgx.Tx, sub, from string, at t
 	if err := setLink(ctx, tx, sub, account, telegram, google, max(a.version, b.version)); err != nil {
 		return err
 	}
-	return dropStrangers(ctx, tx, sub, account)
+	if err := dropStrangers(ctx, tx, sub, account); err != nil {
+		return err
+	}
+	if a.version > p.Version {
+		p = AsterfieldPerson{Sub: sub, TelegramIDs: a.telegram, GoogleSubs: a.google, Version: a.version}
+	}
+	_, _, err = s.place(ctx, tx, p, "", rules)
+	return err
 }
 
 func (s *Store) mergeLinks(ctx context.Context, tx pgx.Tx, a, b asterfieldLink, rules Rules) (account string, telegram []int64, google []string, err error) {

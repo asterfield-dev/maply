@@ -199,7 +199,8 @@ person's at a time:
 
 ### When maply is disconnected or the Asterfield account deleted
 
-Both end every session of the person and make maply forget the `sub`. A
+Both end every session of the person, of the Telegrams and Googles maply was
+told of, and make maply forget the `sub`. A
 person who connects again is another `sub`, so what is theirs has to be found
 by a Telegram or a Google:
 
@@ -229,7 +230,7 @@ or 204. Each is done once, by its `jti`, which is kept for eight days.
 | the same with a `sid` | ends the sessions that came of that one browser's session in the account |
 | the same with `"disconnected": true` | maply was disconnected, as above |
 | another set of Telegrams, or another main one (`identities-changed`) | the account follows: what was removed there is unlinked here as on the site, and with another main Telegram the person plays as that one |
-| two Asterfield accounts became one (`account-merged`) | their two accounts here become one by the rules above. The account signs the person out of both: the browsers of the other one end with this event, those of the one that stays with the sign-out beside it, whichever comes first |
+| two Asterfield accounts became one (`account-merged`) | their two accounts here become one by the rules above, with the Telegrams and Googles the event names. When maply was told something newer before, that holds, and what was removed since comes back by no merge. The account signs the person out of both: the browsers of the other one end with this event, those of the one that stays with the sign-out beside it, whichever comes first |
 | the Asterfield account is deleted (`account-deleted`) | as above. The maply account stays until the person deletes it |
 
 `identities_version` says which of two things the account said of a person is the

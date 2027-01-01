@@ -26,6 +26,8 @@ func TestWhatAnEventSaysOfAPerson(t *testing.T) {
 			db.AsterfieldEvent{Kind: db.AsterfieldSignOut, SID: "sid"}},
 		{"news", oidc.Event{Type: EventIdentities, Body: []byte(`{` + ways + `}`)},
 			db.AsterfieldEvent{Kind: db.AsterfieldIdentities, Person: db.AsterfieldPerson{TelegramIDs: []int64{1, 2}, GoogleSubs: []string{"g"}, Version: 5}}},
+		{"joined", oidc.Event{Type: EventMerged, Body: []byte(`{"from":"other",` + ways + `}`)},
+			db.AsterfieldEvent{Kind: db.AsterfieldMerged, From: "other", Person: db.AsterfieldPerson{TelegramIDs: []int64{1, 2}, GoogleSubs: []string{"g"}, Version: 5}}},
 	} {
 		if got, err := asterfieldEvent(&c.ev); err != nil || !reflect.DeepEqual(got, c.want) {
 			t.Errorf("%s:\n got %+v, %v\nwant %+v", c.name, got, err, c.want)

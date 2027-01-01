@@ -408,7 +408,7 @@ func TestAsterfieldEvents(t *testing.T) {
 	s.move(time.Minute)
 	s.asterfield.SignInAs(oidctest.Identity{Sub: "ast-second", Googles: []string{"g-second"}})
 	second := in()
-	if status := s.tell("ast-anya", "e-merge", account.EventMerged, map[string]any{"from": "ast-second"}); status != http.StatusNoContent {
+	if status := s.tell("ast-anya", "e-merge", account.EventMerged, map[string]any{"from": "ast-second", "telegram_id": 5151, "telegram_ids": []int64{5151, 4242}, "google_sub": []string{"g-second"}}); status != http.StatusNoContent {
 		t.Fatalf("merged = %d", status)
 	}
 	if second.me() != nil || b.me() == nil {

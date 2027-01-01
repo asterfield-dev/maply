@@ -284,12 +284,14 @@ func asterfieldEvent(got *oidc.Event) (db.AsterfieldEvent, error) {
 		ev.Kind = db.AsterfieldDeleted
 	case EventMerged:
 		var b struct {
+			asterfieldClaims
 			From string `json:"from"`
 		}
 		if json.Unmarshal(got.Body, &b) != nil || b.From == "" || len(b.From) > 255 {
 			return ev, bad
 		}
 		ev.Kind, ev.From = db.AsterfieldMerged, b.From
+		ev.Person.TelegramIDs, ev.Person.GoogleSubs, ev.Person.Version = b.telegrams(), b.GoogleSubs, b.Version
 	case EventIdentities:
 		// Without telegram_id there is no Telegram. google_sub that is not
 		// there says nothing: what was told at the last sign-in holds.
