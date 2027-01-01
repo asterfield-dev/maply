@@ -4,7 +4,8 @@
 // bot's player: app.js switches SITE off and talks to /api/today and the rest with the session cookie. In the Mini App
 // there is no sign-in, only the accounts page, where Google is linked through a ticket opened in the phone's browser.
 // When ME.asterfield is set, the Asterfield account at that address is the one way in: the dialog has one button, and
-// the accounts page leads there instead of linking and unlinking.
+// the accounts page leads there instead of linking and unlinking. Signing out goes on to it too, or the next person at
+// this browser would be one press from the account.
 // The words come from the app.acct.* keys; the brands are names, the same in every language.
 const BRAND = { telegram: "Telegram", google: "Google" };
 let ME = null, ACCT = { code: "", ticket: "" };
@@ -36,7 +37,8 @@ async function accountBoot() {
 function accountReady() {
   if (inTg) return;
   acctHeader();
-  if (ACCT.code) toast(acctText(ACCT.code));
+  if (ACCT.code === "open") acctStillOpen();
+  else if (ACCT.code) toast(acctText(ACCT.code));
   if (ACCT.ticket) acctTicket(ACCT.ticket);
   else if (ME && ME.account && ME.guest && ME.guest.answers > 0) acctAdopt(ME.guest.answers);
   // An account without Telegram is asked once for a name, a username and a photo (persona.js).
@@ -138,9 +140,24 @@ function acctMenuClose(focus) {
   if (b) { b.setAttribute("aria-expanded", "false"); if (focus) b.focus({ preventScroll: true }); }
 }
 async function acctSignOut() {
-  try { await acctPost("/auth/logout"); } catch (e) { toast(acctText(e.message)); return; }
+  let r;
+  try { r = await acctPost("/auth/logout"); } catch (e) { toast(acctText(e.message)); return; }
   try { localStorage.removeItem(NAME); } catch {}
-  location.reload();
+  acctLeft(r);
+}
+// Out of maply. What is left is the Asterfield account in this browser: its server ends that and comes back here (to),
+// or it could not be reached, and the page says so after the reload (open).
+function acctLeft(r) {
+  if (r.to) { location.assign(r.to); return; }
+  if (!r.open) { location.reload(); return; }
+  const q = new URLSearchParams(location.search);
+  q.set("auth", "open");
+  location.assign(location.pathname + "?" + q);
+}
+function acctStillOpen() {
+  if (!ME || !ME.asterfield || ME.account) return;
+  acctBox('<b class="acct-h">' + esc(T("acct.ast_still_title")) + '</b><p>' + esc(T("acct.ast_still")) + '</p>' +
+    '<a class="acct-p acct-go" href="' + esc(ME.asterfield) + '">' + AST_LOGO + '<span>' + esc(T("acct.asterfield")) + '</span></a>', T("acct.ast_still_title"));
 }
 
 /* The accounts page: each sign-in, linked or not, and the account's own buttons. */
@@ -163,15 +180,19 @@ function drawAccounts() {
   const a = ME.account || (inTg ? { telegram: tgSelf(), google: false } : null);
   if (!a) { closeDays(); acctDialog(); return; }
   const linked = { telegram: !!a.telegram, google: !!a.google }, both = linked.telegram && linked.google;
+  // With the Asterfield account only what it does not know is unlinked here (a.here).
+  const can = (p) => ME.asterfield ? (a.here || []).includes(p) : both && !(inTg && p === "telegram");
   const row = (p, logo, what) => '<div class="acct-row">' + logo + '<div><b>' + BRAND[p] + '</b><span lang="' + nameLang() + '">' + esc(what) + '</span></div>' +
-    (linked[p] ? (both && !(inTg && p === "telegram") ? '<button data-unlink="' + p + '">' + esc(T("acct.unlink")) + '</button>' : '')
+    (linked[p] ? (can(p) ? '<button data-unlink="' + p + '">' + esc(T("acct.unlink")) + '</button>' : '')
       : ME.available[p] ? '<button class="on" data-link="' + p + '">' + esc(T("acct.link")) + '</button>' : '<span class="off">' + esc(T("acct.auth.unavailable")) + '</span>') + '</div>';
   const note = (k) => '<p class="sh-sub">' + esc(T("acct." + k)) + '</p>';
   const ownNotes = () => (!inTg && !both && (linked.telegram || linked.google) ? note("last_one") : "") +
     (inTg && !linked.google && ME.available.google ? note("open_browser") : "") + (linked.google ? note("google_revoke") : "");
   let html = ME.asterfield
     ? '<div class="acct-row">' + AST_LOGO + '<div><b>' + esc(T("acct.asterfield")) + '</b><span lang="' + nameLang() + '">' + esc(a.telegram ? tgName(a.telegram) : T("acct.google_account")) + '</span></div>' +
-      '<a class="on" id="acctAst" href="' + esc(ME.asterfield) + '" target="_blank" rel="noopener">' + esc(T("acct.ast_open")) + '</a></div>' + note("ast_manage")
+      '<a class="on" id="acctAst" href="' + esc(ME.asterfield) + '" target="_blank" rel="noopener">' + esc(T("acct.ast_open")) + '</a></div>' + note("ast_manage") +
+      (can("telegram") ? row("telegram", TG_LOGO, tgName(a.telegram)) + note("ast_here") : "") +
+      (can("google") ? row("google", G_LOGO, T("acct.linked")) + note("ast_here") : "")
     : row("telegram", TG_LOGO, linked.telegram ? tgName(a.telegram) : T("acct.not_linked")) +
       row("google", G_LOGO, linked.google ? T("acct.linked") : T("acct.not_linked")) + ownNotes();
   if (!inTg && linked.telegram && TODAY && TODAY.bot) html += '<a class="acct-wide" href="https://t.me/' + encodeURIComponent(TODAY.bot) + '" target="_blank" rel="noopener">' + esc(T("acct.get_post")) + ' ' + fwd() + '</a>';
@@ -183,8 +204,9 @@ function drawAccounts() {
   body.querySelectorAll("[data-link]").forEach((b) => { b.onclick = () => acctLink(b.dataset.link, b); });
   body.querySelectorAll("[data-unlink]").forEach((b) => { b.onclick = () => acctUnlink(b.dataset.unlink, b); });
   if ($("acctAll")) $("acctAll").onclick = async () => {
-    try { await acctPost("/auth/logout/all"); } catch (e) { toast(acctText(e.message)); return; }
-    location.reload();
+    let r;
+    try { r = await acctPost("/auth/logout/all"); } catch (e) { toast(acctText(e.message)); return; }
+    acctLeft(r);
   };
   // Google refuses to sign in inside Telegram, and the page is for both: it opens in the phone's browser.
   if ($("acctAst") && inTg) $("acctAst").onclick = (e) => { e.preventDefault(); tg.openLink(ME.asterfield); };

@@ -702,6 +702,9 @@ type meAccount struct {
 	Name string `json:"name,omitempty"`
 	// Via is the sign-in this browser's session started with.
 	Via string `json:"via,omitempty"`
+	// Here are the sign-ins to unlink on this page although the Asterfield
+	// account is the way in: it does not know them.
+	Here []string `json:"here,omitempty"`
 }
 
 type meResponse struct {
@@ -750,6 +753,22 @@ func (s *Service) me(w http.ResponseWriter, r *http.Request) {
 	a := &meAccount{Google: v.Has(db.KindGoogle), Name: v.Name}
 	if v.Has(db.KindTelegram) {
 		a.Telegram = &meTelegram{Name: v.TelegramName, Username: v.TelegramUsername}
+	}
+	if s.cfg.Asterfield != nil && a.Telegram != nil && a.Google {
+		for _, kind := range []string{db.KindTelegram, db.KindGoogle} {
+			if fromApp && kind == db.KindTelegram {
+				continue // The Mini App is that Telegram.
+			}
+			has, err := s.cfg.Store.AsterfieldHas(ctx, accID, kind, s.viewerOf(r).sub)
+			if err != nil {
+				s.log.Error("me", "error", errClass(err))
+				writeError(w, http.StatusInternalServerError, "internal")
+				return
+			}
+			if !has {
+				a.Here = append(a.Here, kind)
+			}
+		}
 	}
 	if !fromApp {
 		a.Via = s.viewerOf(r).Via

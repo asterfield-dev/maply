@@ -4,6 +4,7 @@
 package account_test
 
 import (
+	"fmt"
 	"net/http"
 	"testing"
 
@@ -140,9 +141,16 @@ func TestARemovedWayInOpensNothing(t *testing.T) {
 			t.Fatal("Anna is somebody else now")
 		}
 		early := s.in(bob)
-		// Her Asterfield account has no such Google to remove.
+		// Her Asterfield account has no such Google to remove, so her page
+		// has it. His has nothing: the Telegram is hers there.
+		if h, b := fmt.Sprint(hers.me()["here"]), fmt.Sprint(early.me()["here"]); h != "[google]" || b != "<nil>" {
+			t.Errorf("to unlink here: %s and %s", h, b)
+		}
 		if status, out := hers.send("DELETE", "/api/account/identity/google", "{}"); status != http.StatusOK {
 			t.Errorf("unlink = %d %v", status, out)
+		}
+		if left, any := hers.me()["here"]; any {
+			t.Errorf("still to unlink here: %v", left)
 		}
 		s.tick()
 		apart(t, s, annas, bob, early)

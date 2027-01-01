@@ -538,6 +538,10 @@ func TestWhatWasUnderWayWhenAsterfieldCame(t *testing.T) {
 		b      *browser
 		header []string
 	}{{site, nil}, {app, []string{"Authorization", tma}}} {
+		_, out := x.b.send("GET", "/api/me", "", x.header...)
+		if acc, _ := out["account"].(map[string]any); acc["google"] != true || acc["here"] != nil {
+			t.Fatalf("nothing is to unlink here = %v", acc)
+		}
 		if status, out := x.b.send("DELETE", "/api/account/identity/google", "{}", x.header...); status != http.StatusConflict || out["error"] != "moved" {
 			t.Fatalf("unlink = %d %v", status, out)
 		}
