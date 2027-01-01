@@ -320,7 +320,8 @@ func TestALoopOfEventsHoldsUpNobody(t *testing.T) {
 
 // Who is signed in to Asterfield is signed in here without a button, and the
 // guest of the browser goes into the new account. "Sign out on every device"
-// holds in the browsers that Asterfield would let in again.
+// holds in the browsers that Asterfield would let in again, and in one that was
+// not in maply.
 func TestSignedInByItself(t *testing.T) {
 	s := setup(t)
 	s.on()
@@ -329,7 +330,8 @@ func TestSignedInByItself(t *testing.T) {
 	}
 	s.asterfield.SetPeople([]oidctest.Identity{astAnya})
 	elsewhere := s.asterfield.Issuer + "/account?in=0"
-	laptop, phone := s.browser(), s.browser()
+	laptop, phone, desk := s.browser(), s.browser(), s.browser()
+	desk.open(elsewhere)
 	laptop.setCookie(account.GuestCookie, "11111111-1111-4111-8111-111111111111")
 	for _, b := range []*browser{laptop, phone} {
 		b.open(elsewhere)
@@ -347,8 +349,10 @@ func TestSignedInByItself(t *testing.T) {
 	if s.countOf(`SELECT count(*) FROM maply.account WHERE signed_out_at IS NOT NULL`) != 1 || laptop.me() != nil {
 		t.Fatal("not everybody is out")
 	}
-	if code := laptop.open(silentURL); code != "" || laptop.me() != nil || laptop.cookie(account.OutCookie) == "" {
-		t.Fatalf("the laptop is back in by itself: %q", code)
+	for name, b := range map[string]*browser{"laptop": laptop, "desk": desk} {
+		if code := b.open(silentURL); code != "" || b.me() != nil || b.cookie(account.OutCookie) == "" {
+			t.Fatalf("the %s is in by itself: %q", name, code)
+		}
 	}
 	// The button goes on working, and so does a browser that signed in to
 	// Asterfield since.
@@ -361,4 +365,47 @@ func TestSignedInByItself(t *testing.T) {
 	if code := tablet.open(silentURL); code != "ok" || tablet.me() == nil {
 		t.Fatalf("a new sign-in there = %q\n%s", code, s.logs)
 	}
+}
+
+// A deleted account stays deleted: no other browser of the person makes a new
+// one by itself, also one that was put out before and has not been opened
+// since. The button makes one.
+func TestADeletedAccountComesBackWithTheButtonAlone(t *testing.T) {
+	s := setup(t)
+	s.on()
+	s.asterfield.SetPeople([]oidctest.Identity{astAnya})
+	elsewhere := s.asterfield.Issuer + "/account?in=0"
+	laptop, tablet, phone := s.browser(), s.browser(), s.browser()
+	for _, b := range []*browser{laptop, tablet, phone} {
+		b.open(elsewhere)
+	}
+	enter := func(b *browser, to string) {
+		t.Helper()
+		if code := b.open(to); code != "ok" || b.me() == nil {
+			t.Fatalf("a sign-in = %q\n%s", code, s.logs)
+		}
+	}
+	enter(laptop, silentURL)
+	enter(phone, silentURL)
+	if status, _ := phone.send("POST", "/auth/logout/all", "{}"); status != http.StatusOK {
+		t.Fatalf("sign out everywhere = %d", status)
+	}
+	s.asterfield.SignInAs(astAnya)
+	s.there.Store(time.Now().Add(time.Minute).Unix())
+	enter(phone, startURL("asterfield"))
+	tablet.open(elsewhere)
+	enter(tablet, silentURL)
+	if status, out := phone.send("DELETE", "/api/account", `{"confirm":"delete"}`); status != http.StatusOK {
+		t.Fatalf("delete = %d %v", status, out)
+	}
+	for name, b := range map[string]*browser{"laptop": laptop, "tablet": tablet, "phone": phone} {
+		if code := b.open(silentURL); code != "" || b.me() != nil {
+			t.Fatalf("the %s is back in by itself: %q", name, code)
+		}
+	}
+	if s.countOf(`SELECT count(*) FROM maply.account`) != 0 || s.countOf(`SELECT count(*) FROM maply.session_put_out`) != 4 {
+		t.Fatal("the account is back, or a browser was forgotten")
+	}
+	s.asterfield.SignInAs(astAnya)
+	enter(laptop, startURL("asterfield"))
 }

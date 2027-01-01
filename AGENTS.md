@@ -355,10 +355,10 @@ the diff looks like.
 - A browser with the account's mark is signed in by itself (`silent.js`,
   `internal/account/silent.go`, [`docs/sign-in.md`](docs/sign-in.md)). Nobody
   asked for it, so nothing but a sign-in may come of it: every error leads back
-  to the same address without a word, a sign-out of maply holds in every
-  browser, and the site opens with the account away. Whoever is signed in, and
-  a guest without the mark, gets the same page and the same requests as if this
-  was not there.
+  to the same address without a word, a sign-out of maply and a deleted account
+  hold in every browser they ended, and the site opens with the account away.
+  Whoever is signed in, and a guest without the mark, gets the same page and the
+  same requests as if this was not there.
 - A Telegram or Google of the Asterfield account opens the maply account of
   one `sub` at a time, whoever brought it last, and a `sub` stays in an
   account only by a way in of its own. Every change of a link, an account's

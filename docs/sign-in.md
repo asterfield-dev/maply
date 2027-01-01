@@ -188,9 +188,9 @@ The game waits while it is gone. What it loads goes on loading beside that, and
 is there from the cache after the way back.
 
 The server sends the browser on with `prompt=none`. It sends it straight back,
-when somebody is signed in, when they signed out of maply, and when
-`<issuer>/healthz` does not answer 200 within two seconds. That question goes
-out once for all who come within two seconds.
+when somebody is signed in, when they signed out of maply, also from another
+browser, and when `<issuer>/healthz` does not answer 200 within two seconds.
+That question goes out once for all who come within two seconds.
 
 - **The way back** is the same path, query and fragment. Whatever went wrong,
   the page is as it was and nothing is said. The log has it:
@@ -221,10 +221,18 @@ out once for all who come within two seconds.
 - After a sign-out the next sign-in asks who it is (`prompt=login`), in case
   the browser never got to the account, and until then the page does not sign
   anybody in by itself.
-- "Sign out on every device" holds in the other browsers, where the account
-  may still be open. maply keeps when it was (`account.signed_out_at`), and a
-  browser whose sign-in at the account is from before that (`auth_time`) is not
-  let in by itself. It is then as out as the one the button was pressed in.
+- "Sign out on every device" and "Delete account" hold in the other browsers,
+  where the account may still be open. maply keeps the hashes of the sessions
+  they ended until each would have run out (`session_put_out`, nothing of who it
+  was), and a browser that comes with one of those cookies is not let in by
+  itself, nor does it make a new account for the one that was deleted. It is
+  then as out as the one the button was pressed in, and "Sign in" lets it in.
+- A browser that had no session here then has no such cookie. For "Sign out on
+  every device" maply keeps when it was (`account.signed_out_at`), and does not
+  let in by itself a browser whose sign-in at the account is from before that
+  (`auth_time`). Of a deleted account nothing is kept to know its person by: a
+  browser they never opened maply in, or whose session had ended before, makes
+  a new account, as for anybody who comes for the first time.
 
 ### Whose account it is
 
@@ -345,7 +353,8 @@ Start it when the account runs again. Everybody signs in once more.
 2. Sign out on the site, then open the account: it asks to sign in too.
 3. Sign in on framy and open the site: it says "Signed in", and no page of the
    account was shown. Sign out of maply, sign in on framy, open the site: it
-   shows "Sign in".
+   shows "Sign in". With the site open in two browsers, delete the account in
+   one: the other shows "Sign in" after a reload.
 4. Sign in again, and sign out everywhere else in the account from another
    browser: the site shows "Sign in" after a reload.
 5. Remove a Google in the account. It opens nothing of yours in maply.

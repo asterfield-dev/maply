@@ -120,7 +120,7 @@ func setup(t *testing.T) *stand {
 		t.Fatal(err)
 	}
 	for _, stmt := range []string{
-		`TRUNCATE maply.session, maply.link_ticket, maply.account, maply.job, maply.chat_round, maply.guess, maply.site_guess, maply.site_player, maply.chat_settings, maply.round, maply.place, maply.day_closed, maply.free_game, maply.asterfield_event, maply.asterfield_out CASCADE`,
+		`TRUNCATE maply.session, maply.session_put_out, maply.link_ticket, maply.account, maply.job, maply.chat_round, maply.guess, maply.site_guess, maply.site_player, maply.chat_settings, maply.round, maply.place, maply.day_closed, maply.free_game, maply.asterfield_event, maply.asterfield_out CASCADE`,
 		`TRUNCATE core.person, core.chat CASCADE`,
 		`TRUNCATE core.language_observation`,
 	} {

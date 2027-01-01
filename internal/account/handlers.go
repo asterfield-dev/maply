@@ -136,7 +136,7 @@ func (s *Service) start(w http.ResponseWriter, r *http.Request) {
 		s.back(w, r, f, codeRateLimited)
 		return
 	}
-	if f.silent() && !s.maySilently(r.Context(), r) {
+	if f.silent() && !s.maySilently(w, r) {
 		s.back(w, r, f, codeUnavailable)
 		return
 	}
@@ -776,7 +776,7 @@ func (s *Service) me(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		_, had := sessionHash(r)
-		resp.Silent = had && !fromApp && s.couldEnter(r)
+		resp.Silent = had && !fromApp && s.couldEnter(r) && !s.putOut(w, r)
 		writeJSON(w, http.StatusOK, resp)
 		return
 	}

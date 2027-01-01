@@ -407,6 +407,9 @@ func TestDeleteAccountLeavesGuests(t *testing.T) {
 	if err := s.DeleteAccount(ctx, a.ID, "Guest"); !errors.Is(err, ErrNoAccount) {
 		t.Fatalf("delete twice = %v", err)
 	}
+	if out, err := s.PutOut(ctx, [32]byte{1}); err != nil || !out {
+		t.Fatalf("the browser of a deleted account is put out: %v %v", out, err)
+	}
 	for q, want := range map[string]int{
 		`SELECT count(*) FROM maply.account`:                                               0,
 		`SELECT count(*) FROM maply.session`:                                               0,
@@ -448,6 +451,38 @@ func TestSessionsAndTickets(t *testing.T) {
 	}
 	if n := countOf(t, s, `SELECT count(*) FROM maply.session`); n != 0 {
 		t.Fatal("the sweep left an expired session")
+	}
+
+	// A sign-out everywhere remembers the browsers it put out, as long as they
+	// have the cookie, and nobody else's.
+	b, _, _ := s.SignIn(ctx, googleID("g-b"), "", closedRules)
+	for i, x := range []Session{{AccountID: a.ID}, {AccountID: a.ID}, {AccountID: b.ID}} {
+		x.Hash, x.Via, x.Created, x.Expires = [32]byte{byte(i + 11)}, KindGoogle, now, now.Add(time.Hour)
+		if err := s.CreateSession(ctx, x); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.DeleteSession(ctx, [32]byte{12}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SignOutEverywhere(ctx, a.ID, now); err != nil {
+		t.Fatal(err)
+	}
+	for hash, want := range map[byte]bool{11: true, 12: false, 13: false} {
+		if out, err := s.PutOut(ctx, [32]byte{hash}); err != nil || out != want {
+			t.Errorf("session %d is put out: %v %v, want %v", hash, out, err, want)
+		}
+	}
+	for _, c := range []struct {
+		after time.Duration
+		want  bool
+	}{{59 * time.Minute, true}, {61 * time.Minute, false}} {
+		if err := s.DeleteExpired(ctx, now.Add(c.after)); err != nil {
+			t.Fatal(err)
+		}
+		if out, _ := s.PutOut(ctx, [32]byte{11}); out != c.want {
+			t.Errorf("after %s it is put out: %v, want %v", c.after, out, c.want)
+		}
 	}
 
 	if err := s.CreateTicket(ctx, [32]byte{7}, a.ID, now, now.Add(5*time.Minute)); err != nil {

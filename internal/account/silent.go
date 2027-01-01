@@ -51,8 +51,27 @@ func (s *Service) couldEnter(r *http.Request) bool {
 // maySilently is for a silent sign-in about to begin. Without the last
 // question a browser would stand before an error of the Asterfield account in
 // place of a site that works.
-func (s *Service) maySilently(ctx context.Context, r *http.Request) bool {
-	return s.cfg.Asterfield != nil && !s.viewerOf(r).SignedIn() && s.couldEnter(r) && s.ready.ask(ctx)
+func (s *Service) maySilently(w http.ResponseWriter, r *http.Request) bool {
+	return s.cfg.Asterfield != nil && !s.viewerOf(r).SignedIn() && s.couldEnter(r) && !s.putOut(w, r) && s.ready.ask(r.Context())
+}
+
+// putOut reports whether the person put this browser out from another one, by
+// "Sign out on every device" or by deleting the account. It is as out as that
+// one from now on. In doubt it is: the button is still there.
+func (s *Service) putOut(w http.ResponseWriter, r *http.Request) bool {
+	h, ok := sessionHash(r)
+	if !ok {
+		return false
+	}
+	out, err := s.cfg.Store.PutOut(r.Context(), h)
+	if err != nil {
+		s.log.Error("look up how a session ended", "error", errClass(err))
+		return true
+	}
+	if out {
+		s.markOut(w)
+	}
+	return out
 }
 
 // silentBack is where the request of a silent sign-in came from, when it is

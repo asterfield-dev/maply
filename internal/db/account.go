@@ -559,7 +559,8 @@ func (s *Store) settle(ctx context.Context, tx pgx.Tx, accountID string, rules R
 // places in every ranking. A free game keeps the name its players had when
 // they joined, so the account's seats there take guest, the word a nameless
 // account plays under. Telegram answers stay too: they are the person's game
-// in the bot.
+// in the bot. Its browsers are put out (PutOut), or Asterfield would make the
+// person a new account in the next one of them.
 func (s *Store) DeleteAccount(ctx context.Context, accountID, guest string) error {
 	if !uuidShape(accountID) {
 		return ErrNoAccount
@@ -586,6 +587,9 @@ func (s *Store) DeleteAccount(ctx context.Context, accountID, guest string) erro
 		return fmt.Errorf("delete account: %w", err)
 	}
 	if _, err := tx.Exec(ctx, `UPDATE site_player SET name = NULL, account_id = NULL WHERE account_id = $1`, accountID); err != nil {
+		return fmt.Errorf("delete account: %w", err)
+	}
+	if err := putOut(ctx, tx, accountID); err != nil {
 		return fmt.Errorf("delete account: %w", err)
 	}
 	tag, err := tx.Exec(ctx, `DELETE FROM account WHERE id = $1`, accountID)
@@ -800,28 +804,52 @@ func (s *Store) DeleteSession(ctx context.Context, hash [32]byte) error {
 }
 
 // SignOutEverywhere ends every session and every ticket of the account: one
-// not used yet, or a link it started, would let its holder in. at is when, for
-// the browsers that Asterfield would let in again by itself.
+// not used yet, or a link it started, would let its holder in. The browsers
+// are put out (PutOut), and at is when, for one that Asterfield would let in by
+// itself and that had no session here.
 func (s *Store) SignOutEverywhere(ctx context.Context, accountID string, at time.Time) error {
 	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `UPDATE account SET signed_out_at = $2 WHERE id = $1`, accountID, at); err != nil {
 			return fmt.Errorf("sign out everywhere: %w", err)
 		}
-		for _, q := range []string{`DELETE FROM session WHERE account_id = $1`, `DELETE FROM link_ticket WHERE account_id = $1`} {
-			if _, err := tx.Exec(ctx, q, accountID); err != nil {
-				return fmt.Errorf("sign out everywhere: %w", err)
-			}
+		if err := putOut(ctx, tx, accountID); err != nil {
+			return fmt.Errorf("sign out everywhere: %w", err)
+		}
+		if _, err := tx.Exec(ctx, `DELETE FROM link_ticket WHERE account_id = $1`, accountID); err != nil {
+			return fmt.Errorf("sign out everywhere: %w", err)
 		}
 		return nil
 	})
 }
 
-// DeleteExpired removes the sessions and tickets that expired before, the ids
-// of Asterfield's events too old to come again, and its sign-outs nothing from
-// before can come after (outMemory).
+// putOut ends every session of the account and writes its browsers down for
+// PutOut, for as long as they keep the cookie.
+func putOut(ctx context.Context, tx pgx.Tx, accountID string) error {
+	_, err := tx.Exec(ctx, `
+		WITH gone AS (DELETE FROM session WHERE account_id = $1 RETURNING token_hash, expires_at)
+		INSERT INTO session_put_out (token_hash, until) SELECT token_hash, expires_at FROM gone`, accountID)
+	return err
+}
+
+// PutOut reports whether the session with this hash was ended by its person
+// with all of theirs, by a sign-out everywhere or with the account.
+func (s *Store) PutOut(ctx context.Context, hash [32]byte) (bool, error) {
+	var out bool
+	if err := s.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM session_put_out WHERE token_hash = $1)`, hash[:]).Scan(&out); err != nil {
+		return false, fmt.Errorf("put out: %w", err)
+	}
+	return out, nil
+}
+
+// DeleteExpired removes the sessions and tickets that expired before, what is
+// kept of sessions that would have, the ids of Asterfield's events too old to
+// come again, and its sign-outs nothing from before can come after (outMemory).
 func (s *Store) DeleteExpired(ctx context.Context, before time.Time) error {
 	if _, err := s.pool.Exec(ctx, `DELETE FROM session WHERE expires_at < $1`, before); err != nil {
 		return fmt.Errorf("sweep sessions: %w", err)
+	}
+	if _, err := s.pool.Exec(ctx, `DELETE FROM session_put_out WHERE until < $1`, before); err != nil {
+		return fmt.Errorf("sweep sessions put out: %w", err)
 	}
 	if _, err := s.pool.Exec(ctx, `DELETE FROM link_ticket WHERE expires_at < $1`, before); err != nil {
 		return fmt.Errorf("sweep tickets: %w", err)

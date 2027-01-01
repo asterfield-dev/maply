@@ -28,8 +28,10 @@ type memory struct {
 	Store
 	mu       sync.Mutex
 	sessions map[[32]byte]db.Session
+	putOut   map[[32]byte]bool
 	out      time.Time
 	away     bool
+	unsure   bool
 	guests   []string
 }
 
@@ -77,9 +79,33 @@ func (m *memory) DeleteSession(_ context.Context, h [32]byte) error {
 func (m *memory) SignOutEverywhere(_ context.Context, _ string, at time.Time) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	clear(m.sessions)
+	m.end()
 	m.out = at
 	return nil
+}
+
+func (m *memory) DeleteAccount(context.Context, string, string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.end()
+	m.out = time.Time{}
+	return nil
+}
+
+func (m *memory) end() {
+	for h := range m.sessions {
+		m.putOut[h] = true
+	}
+	clear(m.sessions)
+}
+
+func (m *memory) PutOut(_ context.Context, h [32]byte) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.unsure {
+		return false, errAway
+	}
+	return m.putOut[h], nil
 }
 
 func (m *memory) AccountView(_ context.Context, id string) (db.AccountView, bool, error) {
@@ -120,7 +146,7 @@ var oksana = oidctest.Identity{Sub: "ast-oksana", Googles: []string{"g-oksana"}}
 const here = "/play?c=K7%20QF&flag&b=2&a=1"
 
 func newQuiet(t *testing.T) *quiet {
-	q := &quiet{t: t, store: &memory{sessions: map[[32]byte]db.Session{}}}
+	q := &quiet{t: t, store: &memory{sessions: map[[32]byte]db.Session{}, putOut: map[[32]byte]bool{}}}
 	q.fake = oidctest.Start(t, "maply", "secret", false)
 	q.fake.Asterfield = true
 	q.fake.SetPeople([]oidctest.Identity{oksana})
@@ -221,11 +247,20 @@ func (v *visitor) me() map[string]any {
 	return out
 }
 
-func (v *visitor) post(path string) {
+func (v *visitor) post(path string) { v.q.t.Helper(); v.send("POST", path, "{}") }
+
+func (v *visitor) deleteAccount() {
 	v.q.t.Helper()
-	resp, err := v.Post(v.q.srv.URL+path, "application/json", strings.NewReader("{}"))
+	v.send("DELETE", "/api/account", `{"confirm":"delete"}`)
+}
+
+func (v *visitor) send(method, path, body string) {
+	v.q.t.Helper()
+	req, _ := http.NewRequest(method, v.q.srv.URL+path, strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := v.Do(req)
 	if err != nil || resp.StatusCode != http.StatusOK {
-		v.q.t.Fatalf("POST %s: %v %v", path, resp, err)
+		v.q.t.Fatalf("%s %s: %v %v", method, path, resp, err)
 	}
 	resp.Body.Close()
 }
@@ -277,8 +312,16 @@ func TestWhoStaysAtHome(t *testing.T) {
 		"no mark":                func(_ *quiet, v *visitor) { v.Jar, _ = cookiejar.New(nil) },
 		"a mark of another kind": func(_ *quiet, v *visitor) { v.set(MarkCookie, "0") },
 		"signed out here":        func(_ *quiet, v *visitor) { v.set(OutCookie, "1") },
-		"Asterfield is down":     func(q *quiet, _ *visitor) { q.fake.Down(true) },
-		"no Asterfield":          func(q *quiet, _ *visitor) { q.svc.cfg.Asterfield = nil },
+		"put out from another browser": func(q *quiet, v *visitor) {
+			v.set(SessionCookie, strings.Repeat("a", 43))
+			q.store.putOut[hashToken(strings.Repeat("a", 43))] = true
+		},
+		"nobody can say whether it was": func(q *quiet, v *visitor) {
+			v.set(SessionCookie, strings.Repeat("a", 43))
+			q.store.unsure = true
+		},
+		"Asterfield is down": func(q *quiet, _ *visitor) { q.fake.Down(true) },
+		"no Asterfield":      func(q *quiet, _ *visitor) { q.svc.cfg.Asterfield = nil },
 		"too many from here": func(q *quiet, v *visitor) {
 			for range 60 {
 				q.svc.silentLimit.allow("127.0.0.1")
@@ -406,11 +449,15 @@ func TestASilentSignInLeavesTheOthersAlone(t *testing.T) {
 
 // After a sign-out the page does not go back in, until the person does.
 func TestASignOutStays(t *testing.T) {
-	q := newQuiet(t)
-	for _, path := range []string{"/auth/logout", "/auth/logout/all"} {
+	for path, leave := range map[string]func(v *visitor){
+		"/auth/logout":     func(v *visitor) { v.post("/auth/logout") },
+		"/auth/logout/all": func(v *visitor) { v.post("/auth/logout/all") },
+		"/api/account":     func(v *visitor) { v.deleteAccount() },
+	} {
+		q := newQuiet(t)
 		v := q.visitor(true)
 		v.comeBack(silentStart("/"))
-		v.post(path)
+		leave(v)
 		// Asterfield could not be reached to end it there too: the mark stays.
 		if v.cookie(MarkCookie) == "" || v.asked() || v.me()["silent"] != nil {
 			t.Fatalf("%s: the page asks to be let in", path)
@@ -425,26 +472,66 @@ func TestASignOutStays(t *testing.T) {
 	}
 }
 
-// "Everywhere" reaches the other browsers too, though Asterfield would let
-// them in: with a sign-in there from before, nobody comes back by itself.
-func TestASignOutEverywhereHoldsInTheOtherBrowsers(t *testing.T) {
+// "Everywhere" and a deleted account reach the other browsers too, though
+// Asterfield would let them in, and make the person a new account. The button
+// does as before.
+func TestWhoIsPutOutWaitsForTheButton(t *testing.T) {
+	for name, leave := range map[string]func(q *quiet, phone *visitor){
+		"everywhere": func(_ *quiet, phone *visitor) { phone.post("/auth/logout/all") },
+		"deleted":    func(_ *quiet, phone *visitor) { phone.deleteAccount() },
+		// What is known of the first goes with the account.
+		"everywhere, then deleted": func(q *quiet, phone *visitor) {
+			phone.post("/auth/logout/all")
+			q.fake.SignInAs(oksana)
+			phone.comeBack("/auth/asterfield/start")
+			phone.deleteAccount()
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			q := newQuiet(t)
+			laptop, desk, phone := q.visitor(true), q.visitor(true), q.visitor(true)
+			for _, v := range []*visitor{laptop, desk, phone} {
+				v.comeBack(silentStart("/"))
+			}
+			leave(q, phone)
+			signIns := len(q.store.guests)
+			// The page of one hears it from /api/me, and another is on its way
+			// already, from a page that heard something else.
+			if me := laptop.me(); me["account"] != nil || me["silent"] != nil || laptop.asked() {
+				t.Fatalf("me = %v", me)
+			}
+			for _, v := range []*visitor{laptop, desk} {
+				if got := v.hop(silentStart(here)); got != here || v.cookie(OutCookie) == "" {
+					t.Fatalf("it is sent to %s", got)
+				}
+			}
+			if len(q.store.guests) != signIns {
+				t.Fatal("somebody signed in by itself")
+			}
+			q.fake.SignInAs(oksana)
+			if got := laptop.comeBack("/auth/asterfield/start?return_to=/me"); got != "/me?auth=ok" || laptop.me()["account"] == nil {
+				t.Fatalf("the button ends at %s", got)
+			}
+		})
+	}
+}
+
+// "Everywhere" holds also in a browser that had no session here to end: with a
+// sign-in to Asterfield from before, nobody comes in by itself.
+func TestASignOutEverywhereHoldsWhereNobodyWas(t *testing.T) {
 	q := newQuiet(t)
-	laptop, phone := q.visitor(false), q.visitor(false)
-	for _, v := range []*visitor{laptop, phone} {
+	desk, phone := q.visitor(false), q.visitor(false)
+	for _, v := range []*visitor{desk, phone} {
 		v.signInThere(time.Now().Add(-time.Hour))
-		v.comeBack(silentStart("/"))
 	}
+	phone.comeBack(silentStart("/"))
 	phone.post("/auth/logout/all")
-	// The session is gone, and the page hears it from /api/me.
-	if me := laptop.me(); me["account"] != nil || me["silent"] != true || laptop.asked() {
-		t.Fatalf("me = %v", me)
-	}
-	if got := laptop.comeBack(silentStart(here)); got != here || laptop.me()["account"] != nil {
-		t.Fatalf("it ends at %s, signed in: %v", got, laptop.me()["account"])
+	if got := desk.comeBack(silentStart(here)); got != here || desk.me()["account"] != nil {
+		t.Fatalf("it ends at %s, signed in: %v", got, desk.me()["account"])
 	}
 	// It is as out as the other now, and does not even try.
-	if me := laptop.me(); me["silent"] != nil || laptop.cookie(OutCookie) == "" {
-		t.Fatalf("me = %v", me)
+	if desk.asked() || desk.cookie(OutCookie) == "" {
+		t.Fatal("the page asks again")
 	}
 	// Signed in to Asterfield anew, they are let in, in a browser that did not
 	// sign out.

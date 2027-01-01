@@ -97,6 +97,7 @@ type Store interface {
 	LookupSession(ctx context.Context, hash [32]byte, now time.Time) (db.SessionAccount, bool, error)
 	DeleteSession(ctx context.Context, hash [32]byte) error
 	SignOutEverywhere(ctx context.Context, accountID string, at time.Time) error
+	PutOut(ctx context.Context, hash [32]byte) (bool, error)
 	DeleteExpired(ctx context.Context, before time.Time) error
 
 	CreateTicket(ctx context.Context, hash [32]byte, accountID string, now, expires time.Time) error
