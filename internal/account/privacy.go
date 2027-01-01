@@ -43,6 +43,7 @@ h2 { font: 700 24px/1.1 "DIN Condensed", "Sofia Sans Extra Condensed", sans-seri
 p, li { color: var(--soft); }
 ul { margin: 0; padding-inline-start: 20px; }
 li + li { margin-top: 6px; }
+li a { overflow-wrap: anywhere; }
 a { color: var(--ink); }
 nav { margin-top: 40px; padding-top: 16px; border-top: 1px solid var(--deep); display: flex; flex-wrap: wrap; gap: 6px 14px; font-size: 15px; }
 nav a { color: var(--muted); text-decoration: none; }
