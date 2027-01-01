@@ -71,6 +71,17 @@ PKCE included. Each provider shows a page to pick who signs in: Telegram
 offers the stand's players, Google two of them and a person known to Google
 only. `/dev/accounts/list` lists the accounts with their sessions.
 
+`-asterfield fake` (or `MAPLY_DEV_ASTERFIELD=fake`) signs in through the
+Asterfield account instead, with the same people behind it: start the stand
+without it, sign in, start it again with it, and the same account opens. An
+address in place of `fake` is an account server that runs, with maply's secret
+in `-asterfield-secret`. The account repository's own stand works as it is:
+
+    account dev --service maply=http://127.0.0.1:8399
+    go run ./cmd/maply-dev -asterfield http://localhost:8090
+
+Only such a server sends the events; the fake sends none.
+
 The session cookie is `__Host-` and `Secure`; browsers keep such cookies on
 `http://127.0.0.1` and `http://localhost`. Open the stand at the address it
 prints: the providers send the browser back there, and a sign-in started on

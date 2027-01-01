@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 package config
 
-import "testing"
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
 
 func setRequired(t *testing.T) {
 	t.Helper()
@@ -14,7 +18,8 @@ func setRequired(t *testing.T) {
 	t.Setenv("APP_URL", "")
 	t.Setenv("CARD_RENDERER_URL", "")
 	t.Setenv("CARD_PAGE_URL", "")
-	for _, k := range []string{"TELEGRAM_LOGIN_CLIENT_ID", "TELEGRAM_LOGIN_CLIENT_SECRET", "GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET"} {
+	for _, k := range []string{"TELEGRAM_LOGIN_CLIENT_ID", "TELEGRAM_LOGIN_CLIENT_SECRET", "GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET",
+		"ASTERFIELD_ISSUER", "ASTERFIELD_CLIENT_ID", "ASTERFIELD_CLIENT_SECRET", "ASTERFIELD_CLIENT_SECRET_FILE"} {
 		t.Setenv(k, "")
 	}
 }
@@ -127,5 +132,47 @@ func TestSignInKeysGoInPairsWithAnAppURL(t *testing.T) {
 	cfg, err := Load()
 	if err != nil || !cfg.GoogleLogin() || !cfg.TelegramLogin() {
 		t.Fatalf("cfg = %+v, err = %v", cfg, err)
+	}
+}
+
+func TestAsterfieldIsOneSettingAway(t *testing.T) {
+	setRequired(t)
+	t.Setenv("APP_URL", "https://maply.example")
+	// Without the issuer the rest is not looked at, a missing file included:
+	// taking it away alone brings maply's own sign-ins back.
+	t.Setenv("ASTERFIELD_CLIENT_ID", "maply")
+	t.Setenv("ASTERFIELD_CLIENT_SECRET_FILE", filepath.Join(t.TempDir(), "missing"))
+	if cfg, err := Load(); err != nil || cfg.AsterfieldLogin() || cfg.AsterfieldClientID != "" {
+		t.Fatalf("without the issuer: %+v, %v", cfg, err)
+	}
+	t.Setenv("ASTERFIELD_ISSUER", "https://account.example/")
+	if _, err := Load(); err == nil {
+		t.Fatal("Load accepted a secret file that is not there")
+	}
+	file := filepath.Join(t.TempDir(), "secret")
+	if err := os.WriteFile(file, []byte("from-the-file\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ASTERFIELD_CLIENT_SECRET_FILE", file)
+	cfg, err := Load()
+	if err != nil || !cfg.AsterfieldLogin() || cfg.AsterfieldIssuer != "https://account.example" || cfg.AsterfieldClientSecret != "from-the-file" {
+		t.Fatalf("cfg = %+v, %v", cfg, err)
+	}
+	for name, env := range map[string]map[string]string{
+		"two secrets":   {"ASTERFIELD_CLIENT_SECRET": "s"},
+		"no secret":     {"ASTERFIELD_CLIENT_SECRET_FILE": ""},
+		"no client id":  {"ASTERFIELD_CLIENT_ID": ""},
+		"no app url":    {"APP_URL": ""},
+		"a http issuer": {"ASTERFIELD_ISSUER": "http://account.example"},
+		"not a URL":     {"ASTERFIELD_ISSUER": "account.example"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			for k, v := range env {
+				t.Setenv(k, v)
+			}
+			if _, err := Load(); err == nil {
+				t.Fatal("Load accepted it")
+			}
+		})
 	}
 }

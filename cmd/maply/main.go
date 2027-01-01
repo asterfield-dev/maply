@@ -212,7 +212,10 @@ func run(log *slog.Logger) error {
 	if cfg.GoogleLogin() {
 		accounts.SetGoogle(account.Google(account.GoogleIssuer, cfg.AppURL, cfg.GoogleClientID, cfg.GoogleClientSecret))
 	}
-	log.Info("site sign-in", "telegram", cfg.TelegramLogin(), "google", cfg.GoogleLogin())
+	if cfg.AsterfieldLogin() {
+		accounts.SetAsterfield(account.Asterfield(cfg.AsterfieldIssuer, cfg.AppURL, cfg.AsterfieldClientID, cfg.AsterfieldClientSecret), cfg.AsterfieldIssuer)
+	}
+	log.Info("site sign-in", "asterfield", cfg.AsterfieldLogin(), "telegram", cfg.TelegramLogin(), "google", cfg.GoogleLogin())
 	gameAPI.Accounts = accounts
 	game := gameAPI.Handler()
 

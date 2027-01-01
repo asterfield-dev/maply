@@ -52,6 +52,14 @@ type Config struct {
 	TelegramLoginClientSecret string
 	GoogleClientID            string
 	GoogleClientSecret        string
+	// The Asterfield account (docs/sign-in.md). With its issuer set it is
+	// the site's one way in, and the two above are not offered; taking
+	// ASTERFIELD_ISSUER away brings them back, whatever stays of the rest.
+	// The secret comes from ASTERFIELD_CLIENT_SECRET or from the file
+	// ASTERFIELD_CLIENT_SECRET_FILE names.
+	AsterfieldIssuer       string
+	AsterfieldClientID     string
+	AsterfieldClientSecret string
 }
 
 func Load() (Config, error) {
@@ -108,6 +116,9 @@ func Load() (Config, error) {
 			return Config{}, fmt.Errorf("%s_ID needs APP_URL, the address the sign-in returns to", pair[0])
 		}
 	}
+	if err := cfg.loadAsterfield(); err != nil {
+		return Config{}, err
+	}
 	if cfg.TelegramBotToken == "" {
 		return Config{}, fmt.Errorf("TELEGRAM_BOT_TOKEN is required")
 	}
@@ -116,6 +127,41 @@ func Load() (Config, error) {
 	}
 	return cfg, nil
 }
+
+func (c *Config) loadAsterfield() error {
+	// The issuer is compared letter by letter with what the account says of
+	// itself, which has no slash at the end.
+	issuer := strings.TrimRight(strings.TrimSpace(os.Getenv("ASTERFIELD_ISSUER")), "/")
+	if issuer == "" {
+		return nil
+	}
+	if u, err := url.Parse(issuer); err != nil || u.Scheme != "https" || u.Host == "" {
+		return fmt.Errorf("ASTERFIELD_ISSUER must be an https URL")
+	}
+	secret, file := strings.TrimSpace(os.Getenv("ASTERFIELD_CLIENT_SECRET")), strings.TrimSpace(os.Getenv("ASTERFIELD_CLIENT_SECRET_FILE"))
+	if secret != "" && file != "" {
+		return fmt.Errorf("ASTERFIELD_CLIENT_SECRET and ASTERFIELD_CLIENT_SECRET_FILE are both set: which one is meant?")
+	}
+	if file != "" {
+		b, err := os.ReadFile(file)
+		if err != nil {
+			return fmt.Errorf("ASTERFIELD_CLIENT_SECRET_FILE: %w", err)
+		}
+		secret = strings.TrimSpace(string(b))
+	}
+	c.AsterfieldIssuer, c.AsterfieldClientSecret = issuer, secret
+	c.AsterfieldClientID = strings.TrimSpace(os.Getenv("ASTERFIELD_CLIENT_ID"))
+	if c.AsterfieldClientID == "" || c.AsterfieldClientSecret == "" {
+		return fmt.Errorf("ASTERFIELD_ISSUER needs ASTERFIELD_CLIENT_ID and a client secret")
+	}
+	if c.AppURL == "" {
+		return fmt.Errorf("ASTERFIELD_ISSUER needs APP_URL, the address the sign-in returns to")
+	}
+	return nil
+}
+
+// AsterfieldLogin reports whether the Asterfield account is the way in.
+func (c Config) AsterfieldLogin() bool { return c.AsterfieldIssuer != "" }
 
 // TelegramLogin reports whether the site's Telegram sign-in is configured.
 func (c Config) TelegramLogin() bool { return c.TelegramLoginClientID != "" }
