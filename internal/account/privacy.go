@@ -127,9 +127,9 @@ func (s *Service) pageLine(lang, line string) template.HTML {
 		"{privacy}", `<a href="/privacy?lang=`+lang+`">`+template.HTMLEscapeString(i18n.T(lang, "acct.privacy.title"))+`</a>`,
 		"{account}", pageLink(s.accountPage()),
 		"{account_privacy}", pageLink(strings.TrimRight(s.cfg.AsterfieldIssuer, "/")+"/privacy"),
-		"{asterfield}", `<a href="https://github.com/asterfield-dev" dir="ltr">Asterfield</a>`,
-		"{framy}", `<a href="https://framy.ws04.cc" dir="ltr">framy</a>`,
-		"{ranky}", `<a href="https://ranky.ws04.cc" dir="ltr">ranky</a>`,
+		"{asterfield}", `<a href="https://asterfield.dev" dir="ltr">Asterfield</a>`,
+		"{framy}", `<a href="https://framy.asterfield.dev" dir="ltr">framy</a>`,
+		"{ranky}", `<a href="https://ranky.asterfield.dev" dir="ltr">ranky</a>`,
 	).Replace(template.HTMLEscapeString(line)))
 }
 

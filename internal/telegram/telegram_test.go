@@ -82,7 +82,7 @@ func client(t *testing.T) (*Client, *fakeBotAPI) {
 
 func TestWebAppButtonByFileID(t *testing.T) {
 	c, fake := client(t)
-	markup := Markup{{{Text: "Guess", WebApp: "https://maply.ws04.cc/"}}}
+	markup := Markup{{{Text: "Guess", WebApp: "https://maply.asterfield.dev/"}}}
 	if _, err := c.SendPhoto(context.Background(), 42, Photo{FileID: "F1"}, "<b>maply #1</b>", markup); err != nil {
 		t.Fatal(err)
 	}
@@ -91,7 +91,7 @@ func TestWebAppButtonByFileID(t *testing.T) {
 		t.Fatalf("request = %+v", req)
 	}
 	button := req.body["reply_markup"].(map[string]any)["inline_keyboard"].([]any)[0].([]any)[0].(map[string]any)
-	if button["web_app"].(map[string]any)["url"] != "https://maply.ws04.cc/" || button["url"] != nil {
+	if button["web_app"].(map[string]any)["url"] != "https://maply.asterfield.dev/" || button["url"] != nil {
 		t.Fatalf("button = %v", button)
 	}
 }
@@ -154,7 +154,7 @@ func TestAnimationUploadThenByFileID(t *testing.T) {
 		t.Fatalf("requests = %+v", fake.requests)
 	}
 	if _, err := c.SendAnimation(context.Background(), 42, Animation{FileID: "A1", Width: 720, Height: 900, Duration: 14}, "caption",
-		Markup{{{Text: "Guess", WebApp: "https://maply.ws04.cc/"}}}); err != nil {
+		Markup{{{Text: "Guess", WebApp: "https://maply.asterfield.dev/"}}}); err != nil {
 		t.Fatal(err)
 	}
 	req := fake.requests[1]
@@ -194,13 +194,13 @@ func TestPinIsSilent(t *testing.T) {
 func TestMenuButtonAndPreparedMessage(t *testing.T) {
 	c, fake := client(t)
 	ctx := context.Background()
-	if err := c.SetMenuButton(ctx, 0, "Play", "https://maply.ws04.cc/"); err != nil {
+	if err := c.SetMenuButton(ctx, 0, "Play", "https://maply.asterfield.dev/"); err != nil {
 		t.Fatal(err)
 	}
 	if _, has := fake.requests[0].body["chat_id"]; has {
 		t.Fatal("the default menu button named a chat")
 	}
-	got, err := c.SavePreparedPhoto(ctx, 42, PreparedPhoto{ID: "r1", PhotoURL: "https://maply.ws04.cc/card/1.png", ThumbURL: "https://maply.ws04.cc/card/1.png"})
+	got, err := c.SavePreparedPhoto(ctx, 42, PreparedPhoto{ID: "r1", PhotoURL: "https://maply.asterfield.dev/card/1.png", ThumbURL: "https://maply.asterfield.dev/card/1.png"})
 	if err != nil || got.ID != "prep-1" {
 		t.Fatalf("prepared = %+v, %v", got, err)
 	}
@@ -219,7 +219,7 @@ func TestMenuButtonAndPreparedMessage(t *testing.T) {
 func TestTextPanelCarriesStyleAndWebApp(t *testing.T) {
 	c, fake := client(t)
 	ctx := context.Background()
-	markup := Markup{{{Text: "Play", WebApp: "https://maply.ws04.cc/", Style: tg.StylePrimary}, {Text: "Help", CallbackData: "m:42:help"}}}
+	markup := Markup{{{Text: "Play", WebApp: "https://maply.asterfield.dev/", Style: tg.StylePrimary}, {Text: "Help", CallbackData: "m:42:help"}}}
 	msg, err := c.SendText(ctx, 42, "<b>maply</b>", markup)
 	if err != nil || msg.MessageID != 9 {
 		t.Fatalf("message = %+v, %v", msg, err)

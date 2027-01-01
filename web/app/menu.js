@@ -306,7 +306,7 @@
   }
 
   // The foot of the page: whose maply is, and what stands beside it. /about says the same line (internal/account).
-  const FAMILY = [["asterfield", "Asterfield", "https://github.com/asterfield-dev"], ["framy", "framy", "https://framy.ws04.cc"], ["ranky", "ranky", "https://ranky.ws04.cc"]];
+  const FAMILY = [["asterfield", "Asterfield", "https://asterfield.dev"], ["framy", "framy", "https://framy.asterfield.dev"], ["ranky", "ranky", "https://ranky.asterfield.dev"]];
   const family = () => '<p class="mn-fam">' + FAMILY.reduce((s, [k, name, url]) =>
     s.replace("{" + k + "}", '<a href="' + url + '" target="_blank" rel="noopener" dir="ltr">' + name + '</a>'), esc(T("family"))) + '</p>';
 

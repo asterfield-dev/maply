@@ -153,7 +153,7 @@ func TestPrivacyNamesTheSiteFromAppURL(t *testing.T) {
 			req.Host = tc.host
 			svc.Privacy().ServeHTTP(rec, req)
 			body := rec.Body.String()
-			if !strings.Contains(body, tc.want) || strings.Contains(body, "{site}") || strings.Contains(body, "ws04.cc") {
+			if !strings.Contains(body, tc.want) || strings.Contains(body, "{site}") || strings.Contains(body, "asterfield.dev") {
 				t.Errorf("privacy in %s with APP_URL %q does not name %s", lang, tc.appURL, tc.want)
 			}
 		}
@@ -216,8 +216,8 @@ func TestAboutExplainsTheAppWithoutScript(t *testing.T) {
 			`<a href="https://t.me/amtiyo" dir="ltr">@amtiyo</a>`,
 			`<a href="/privacy?lang=` + lang + `">`,
 			"maply.example.org", "@maplyin_bot", "openid", `href="/about?lang=ar"`,
-			`<a href="https://github.com/asterfield-dev" dir="ltr">Asterfield</a>`,
-			`<a href="https://framy.ws04.cc" dir="ltr">framy</a>`, `<a href="https://ranky.ws04.cc" dir="ltr">ranky</a>`,
+			`<a href="https://asterfield.dev" dir="ltr">Asterfield</a>`,
+			`<a href="https://framy.asterfield.dev" dir="ltr">framy</a>`, `<a href="https://ranky.asterfield.dev" dir="ltr">ranky</a>`,
 		} {
 			if strings.Count(body, want) != 1 {
 				t.Errorf("about in %s has %q %d times, want once", lang, want, strings.Count(body, want))

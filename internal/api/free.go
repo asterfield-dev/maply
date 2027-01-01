@@ -183,7 +183,7 @@ func (s *Server) freeSitePlayer(r *http.Request, lim *limiter, sv account.Viewer
 
 // freeAccount is a browser signed in with an account that has Telegram: the
 // person, as in the Mini App. The session is a cookie, so a page of another
-// site, even another ws04.cc one, may not ask for it.
+// site, even another asterfield.dev one, may not ask for it.
 func (s *Server) freeAccount(r *http.Request, lim *limiter, sv account.Viewer) (freeViewer, error) {
 	if site := r.Header.Get("Sec-Fetch-Site"); site == "cross-site" || site == "same-site" {
 		return freeViewer{}, errBadRequest

@@ -46,7 +46,7 @@ maply is deliberately narrow:
 | Channel | Version | Meaning |
 |:--|:--|:--|
 | Stable | — | Nothing stable yet |
-| Beta | `v0.1.0-beta.1` | Play as [@maplyin_bot](https://t.me/maplyin_bot) or on [maply.ws04.cc](https://maply.ws04.cc/): the daily round, free play with leaderboards, profiles and sign-in on the site |
+| Beta | `v0.1.0-beta.1` | Play as [@maplyin_bot](https://t.me/maplyin_bot) or on [maply.asterfield.dev](https://maply.asterfield.dev/): the daily round, free play with leaderboards, profiles and sign-in on the site |
 
 Each day brings the morning post, the answer and its score,
 the evening result with a map card, the world ranking and a website where

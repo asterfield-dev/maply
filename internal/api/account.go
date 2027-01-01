@@ -66,10 +66,10 @@ func (s *Server) resolveSite(r *http.Request, v account.Viewer) (play, error) {
 	// The session is a cookie: another site's page must not answer for it.
 	// A GET writes too, the DM's zone on the first visit or from the
 	// browser's clock, and a link carries the Lax cookie, from another site,
-	// even another ws04.cc one, or opened from an app ("none"): only maply's
-	// own script may ask. A browser that does not say where a request comes
-	// from still says what it wants: a link asks for HTML, the script for
-	// anything.
+	// even another asterfield.dev one, or opened from an app ("none"): only
+	// maply's own script may ask. A browser that does not say where a request
+	// comes from still says what it wants: a link asks for HTML, the script
+	// for anything.
 	if r.Method != http.MethodGet && !ownJSON(r) {
 		return play{}, errBadRequest
 	}

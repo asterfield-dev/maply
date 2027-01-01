@@ -6,7 +6,7 @@
 #
 #   MAPLY_IMAGE=ghcr.io/asterfield-dev/maply@sha256:<digest>
 #
-# The Mini App and the site are public at https://maply.ws04.cc through the
+# The Mini App and the site are public at https://maply.asterfield.dev through the
 # Cloudflare Tunnel on the management network, which maps the hostname to
 # http://maply-bot:8080. Place images live in ./images next to this file:
 # they are as much state as the database, so back them up together.
@@ -31,7 +31,7 @@ services:
       DATABASE_URL: "postgres://maply_core:${MAPLY_CORE_PASSWORD:?MAPLY_CORE_PASSWORD must be set}@core-postgres:5432/core?sslmode=disable"
       HTTP_ADDR: :8080
       AUTO_MIGRATE: "true"
-      APP_URL: ${APP_URL:-https://maply.ws04.cc/}
+      APP_URL: ${APP_URL:-https://maply.asterfield.dev/}
       IMAGES_DIR: /var/lib/maply/images
       CARD_RENDERER_URL: ${CARD_RENDERER_URL-http://card-renderer:9222}
       CARD_PAGE_URL: http://maply-bot:8080

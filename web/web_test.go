@@ -185,7 +185,7 @@ func TestNoThirdPartyHosts(t *testing.T) {
 	allowed := map[string]bool{"https://telegram.org": true, TileHost: true}
 	// Links people tap (attribution, the share sheet, the menu's foot) open in Telegram, not from the page.
 	links := map[string]bool{"https://t.me": true, "https://www.mapillary.com": true, "https://panoramax.fr": true, "https://www.openstreetmap.org": true, "https://openfreemap.org": true,
-		"https://github.com": true, "https://framy.ws04.cc": true, "https://ranky.ws04.cc": true}
+		"https://asterfield.dev": true, "https://framy.asterfield.dev": true, "https://ranky.asterfield.dev": true}
 	for _, name := range appFiles(t) {
 		data, err := fs.ReadFile(embedded, "app/"+name)
 		if err != nil {
