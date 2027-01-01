@@ -10,10 +10,12 @@ works as before. The product side is in
 With `ASTERFIELD_ISSUER` set the site has one way in instead, the
 [Asterfield account](#6-the-asterfield-account), and people connect Telegram
 and Google there. Keep the four keys below in `.env` all the same: they are
-the way back.
+the way back. Both clients were registered for `maply.ws04.cc`, and while the
+Asterfield account is the way in neither needs the new address. Before
+`ASTERFIELD_ISSUER` is taken away there, add it as sections 1 and 2 say.
 
-The addresses below are for production, `APP_URL=https://maply.ws04.cc`. A
-test bot on another address registers its own.
+The addresses below are for production, `APP_URL=https://maply.asterfield.dev`.
+A test bot on another address registers its own.
 
 ## 1. Telegram: BotFather
 
@@ -21,7 +23,7 @@ test bot on another address registers its own.
    @maplyin_bot, then Bot Settings, then Web Login (Telegram's own guide
    names it so; some versions of the Mini App call it Login Widget).
 2. Under Redirect URIs add the callback, exactly:
-   `https://maply.ws04.cc/auth/telegram/callback`. Telegram sends the
+   `https://maply.asterfield.dev/auth/telegram/callback`. Telegram sends the
    browser back only to an address on this list. Older versions of the page
    call the list Allowed URLs.
 3. Leave Trusted Origins and Native Login empty. maply's server exchanges the
@@ -45,9 +47,9 @@ project named `maply` and open Google Auth Platform.
 1. **Branding**
    - App name: `maply`
    - User support email: the owner's address
-   - App home page: `https://maply.ws04.cc/`
-   - Privacy policy: `https://maply.ws04.cc/privacy`
-   - Authorized domain: `ws04.cc`
+   - App home page: `https://maply.asterfield.dev/`
+   - Privacy policy: `https://maply.asterfield.dev/privacy`
+   - Authorized domain: `asterfield.dev`
    - A logo is optional. Adding one starts a review, so add it together with
      brand verification below.
 2. **Audience**: User type **External**, then **Publish app**. With `openid`
@@ -56,7 +58,7 @@ project named `maply` and open Google Auth Platform.
 3. **Data access**: add no scopes. maply asks for `openid` only, so Google
    gives it a permanent account number (`sub`) and no address, name or photo.
 4. **Clients**: Create client, type **Web application**.
-   - Authorized redirect URI: `https://maply.ws04.cc/auth/google/callback`
+   - Authorized redirect URI: `https://maply.asterfield.dev/auth/google/callback`
    - Authorized JavaScript origins: none. The sign-in runs on the server.
    - Copy the Client ID and the Client Secret.
 
@@ -66,13 +68,13 @@ Without it, Google's sign-in screen names the domain and not the app. It is
 optional.
 
 1. In [Search Console](https://search.google.com/search-console) add the
-   domain property `ws04.cc`, signed in as the account that owns the Cloud
+   domain property `asterfield.dev`, signed in as the account that owns the Cloud
    project.
 2. Search Console gives a TXT record. Add it in Cloudflare, in the DNS of
-   `ws04.cc`, and press Verify.
+   `asterfield.dev`, and press Verify.
 3. Back in Google Auth Platform, Branding, submit the brand for verification.
    It needs the public home page and the privacy page above, both on
-   `ws04.cc`.
+   `asterfield.dev`.
 
 ## 4. The keys
 
@@ -93,7 +95,7 @@ in `.env` and nowhere else; `.env.example` has the names only.
 
 ## 5. Check it
 
-1. Open `https://maply.ws04.cc/`, press Sign in, then Telegram. The browser
+1. Open `https://maply.asterfield.dev/`, press Sign in, then Telegram. The browser
    comes back signed in, and the menu under the avatar shows the name.
 2. On the accounts page, link Google. Sign out, then sign in with Google: it
    is the same account.
@@ -118,14 +120,14 @@ phone number.
 ### Set it up
 
 1. In the account's list of services, `clients.json`, maply has the redirect
-   address `https://maply.ws04.cc/auth/asterfield/callback` and the events'
-   address `https://maply.ws04.cc/auth/asterfield/events`. Its `url` is
-   `APP_URL`: after a sign-out the account sends nobody anywhere else. Its
+   address `https://maply.asterfield.dev/auth/asterfield/callback` and the
+   events' address `https://maply.asterfield.dev/auth/asterfield/events`. Its
+   `url` is `APP_URL`: after a sign-out the account sends nobody anywhere else. Its
    secret is made on the account's side.
 2. Add to maply's `.env`:
 
    ```sh
-   ASTERFIELD_ISSUER=https://<the account's address>
+   ASTERFIELD_ISSUER=https://account.asterfield.dev
    ASTERFIELD_CLIENT_ID=maply
    ASTERFIELD_CLIENT_SECRET=
    ```
@@ -144,6 +146,9 @@ opens with either Google then.
 ### What changes for people
 
 - Nobody is signed out by the change. A session from before lasts its 90 days.
+  What signs everybody out of the site once is the move to another address in
+  the same release ([`releases.md`](releases.md#the-move-to-maplyasterfielddev)):
+  a cookie stays at the name it was set by.
 - "Sign in" is one button to the account. The accounts page leads there
   instead of linking and unlinking; signing out on every device and deleting
   the maply account stay maply's. The Mini App's accounts page opens the

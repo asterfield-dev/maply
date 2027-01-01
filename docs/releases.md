@@ -187,7 +187,7 @@ a patch that fixes what went wrong; never retag or delete the bad release.
 | Stack | `maply`, `/opt/stacks/maply` |
 | Manifest | [`deploy/ws04/compose.yaml`](../deploy/ws04/compose.yaml) in this repository |
 | Env file | `.env` on the host, never in git |
-| Networks | `core_net` (core-postgres), the Cloudflare Tunnel network for `maply.ws04.cc` |
+| Networks | `core_net` (core-postgres), the Cloudflare Tunnel network for `maply.asterfield.dev` |
 | Volume | place images, rehosted without EXIF; backed up together with the database |
 
 maply talks to Telegram's own `api.telegram.org`. It sends photos well under the
@@ -210,6 +210,124 @@ ws04 container inspect maply-bot     # includes the image digest
 The bot also reports its own version: from the About card in Telegram, and from
 its health endpoint where it has one. Those two and `docker inspect` should
 agree; if they do not, something was deployed by hand.
+
+## The move to maply.asterfield.dev
+
+Once, with the release that brings the Asterfield account: a session does not
+move to another name, so people sign in again one time and not two. Delete this
+section when `maply.ws04.cc` is gone.
+
+Both names lead to the same container, and `APP_URL` alone says which one maply
+calls its own: links, pictures, sign-ins, previews and `canonical`. Nothing but
+the pages is redirected. What other programs and open pages ask for by the old
+name gets its answer there.
+
+### Three pages are not redirected
+
+`/`, `/today` and `/play` are what the Mini App buttons of old messages open.
+Since 20 July 2026 Telegram takes the methods of a Mini App only from the
+address it opened ([Bot API changelog](https://core.telegram.org/bots/api-changelog)).
+After a redirect the game would still load, but without Back, sharing, haptics
+and the safe areas. So the old name answers these three, in Telegram the app
+stays there and works, and a browser is sent on by `web/app/ready.js`. Only
+a reload on another page of an app opened so goes to the new name, and it is
+without them until it is opened again.
+
+### In order
+
+1. **The name.** In the Cloudflare Tunnel add the public hostname
+   `maply.asterfield.dev` to `http://maply-bot:8080`, which makes its DNS
+   record. Leave `maply.ws04.cc` as it is.
+   *Check:* `curl -sI https://maply.asterfield.dev/about` says 200.
+   *Back:* remove the hostname.
+2. **The zone.** `/robots.txt` of `ws04.cc` is Cloudflare's, maply has none.
+   Whoever wants it turns the managed robots.txt on for `asterfield.dev` too.
+   maply needs no cache rule: Cloudflare keeps `.jpg`, `.png`, `.js` and `.css`
+   by itself. A rule on `ws04.cc` that names maply has to be made again.
+   *Check:* the second
+   `curl -sI https://maply.asterfield.dev/vendor/maplibre-gl-5.6.0/maplibre-gl.css`
+   says `cf-cache-status: HIT`.
+3. **The account.** It runs at `https://account.asterfield.dev`, and its
+   `clients.json` has maply's new address three times: `url`, `redirect_uris`
+   and `events_url`.
+   *Check:* `curl -s https://account.asterfield.dev/.well-known/openid-configuration`
+   names that address as `issuer`.
+4. **The release.** In `/opt/stacks/maply/.env` set
+   `APP_URL=https://maply.asterfield.dev/` and the `ASTERFIELD_…` lines
+   ([`sign-in.md`](sign-in.md#6-the-asterfield-account)), then deploy. A line
+   with the old address there wins over the new default in the compose file.
+   *Check:* `curl -s https://maply.asterfield.dev/today | grep -o '<link rel="canonical"[^>]*>'`
+   names the new address, and so does the Play button of a new `/start` in the
+   DM. Sign in on the site.
+   *Back:* turn the rule of step 5 off first, then put `APP_URL` back and
+   deploy. Without `ASTERFIELD_ISSUER` the old sign-ins work at the old address
+   only, where they are registered.
+5. **The redirect**, right after the deploy: until it is on, a sign-in begun by
+   the old name ends with "expired". In the zone `ws04.cc`, Rules, Redirect
+   Rules, a custom filter expression:
+
+   ```text
+   http.host eq "maply.ws04.cc" and (
+     http.request.uri.path in {"/days" "/top" "/me" "/privacy" "/about" "/auth/asterfield/start" "/auth/telegram/start" "/auth/google/start"}
+     or starts_with(http.request.uri.path, "/days/")
+     or starts_with(http.request.uri.path, "/party/")
+     or starts_with(http.request.uri.path, "/u/")
+     or starts_with(http.request.uri.path, "/p/")
+   )
+   ```
+
+   Type Dynamic, expression
+   `concat("https://maply.asterfield.dev", http.request.uri.path)`, "Preserve
+   query string" on. Take 302 for the first day and 301 after it: a browser
+   keeps a 301, and turning the rule off does not reach it.
+   *Check:*
+
+   ```sh
+   # 301 or 302 to the same path and query at the new name
+   curl -sI 'https://maply.ws04.cc/days/1?lang=uk' | grep -i '^location\|^HTTP'
+   curl -sI 'https://maply.ws04.cc/auth/asterfield/start?return_to=/' | grep -i '^location\|^HTTP'
+   # 200, no redirect
+   for p in / /today /play /api/site/today /icon/maply-180.png; do
+     curl -s -o /dev/null -w "%{http_code} $p\n" "https://maply.ws04.cc$p"
+   done
+   ```
+
+   Then press Play under an old post in the DM: the game opens, and Back and
+   sharing work. Open `https://maply.ws04.cc/` in a browser: it ends at the new
+   address.
+   *Back:* turn the rule off. Leave the new name in the tunnel, for browsers
+   that kept a 301.
+6. **BotFather**, for @maplyin_bot: the address of the Mini App `play`
+   (`/editapp`), and the menu button (Bot Settings, Menu Button), which maply
+   does not set itself. If the main Mini App or a privacy policy is set there,
+   those too. The test bot has its own.
+   *Check:* `t.me/maplyin_bot/play` and the menu button open the game, and in
+   the Mini App the note under the username on the profile names the new
+   address.
+   *Back:* the old address in the same places. Both work at any time, as both
+   names lead to maply.
+7. **Mapillary**, whenever: the address in the application `maply` at
+   <https://www.mapillary.com/dashboard/developers>. Only the curation scripts
+   use its token, and no code sends the address.
+
+### What needs no new address
+
+- **Web Login at BotFather and the client at Google Cloud.** With
+  `ASTERFIELD_ISSUER` set no sign-in begins with either: `/auth/telegram/start`
+  and `/auth/google/start` lead to the account, and so do the link and the
+  ticket. Leave both as they are, with the old address and their keys in `.env`.
+  Only to take `ASTERFIELD_ISSUER` away and stay at the new address they need it
+  first: sections 1 and 2 of [`sign-in.md`](sign-in.md).
+- **Search Console and Google's brand verification** belong to that client.
+- **`/setdomain` at BotFather.** It is for the old login widget and `login_url`
+  buttons. maply has neither.
+- **The result card.** Its browser asks `http://maply-bot:8080`.
+
+### When the old name can go
+
+Every DM post and menu sent before the move opens it, and so do links people
+shared. Once it is gone, those buttons are dead. Keep it for months, not days,
+and take the rule and the tunnel's hostname away together.
 
 ## Verification
 

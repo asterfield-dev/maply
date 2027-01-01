@@ -20,8 +20,8 @@ See [`docs/versioning.md`](docs/versioning.md) for what the numbers mean and
   Asterfield, when the server is set to it. The site then has one "Sign in"
   button, and Telegram and Google are connected and removed in that account;
   the accounts page and the Mini App lead there. Everybody finds the account,
-  the name and the days they had, a guest keeps the game they played before
-  signing in, and nobody is signed out. If a person's Telegram and Google were
+  the name and the days they had, and a guest keeps the game they played
+  before signing in. If a person's Telegram and Google were
   two maply accounts, signing in makes them one, and no finished day changes.
   A Telegram or Google removed there opens nothing in maply any more, and one
   that is linked in maply alone comes first on the accounts page, with "Unlink".
@@ -35,6 +35,24 @@ See [`docs/versioning.md`](docs/versioning.md) for what the numbers mean and
   issuer everything works as before; taking it away brings the two buttons
   back. Keep the Telegram and Google keys either way. The steps are in
   `docs/sign-in.md`.
+
+### Changed
+
+- maply lives at [maply.asterfield.dev](https://maply.asterfield.dev/). The old
+  address, `maply.ws04.cc`, leads there, and links and buttons in old messages
+  go on working. In Telegram nothing changes. On the site everybody signs in
+  once more and finds what they had; a browser that played without an account
+  starts anew, and a language picked in the browser has to be picked again.
+- The links to framy and ranky at the foot of the menu and on `/about` lead to
+  their new addresses, and the one to Asterfield to
+  [asterfield.dev](https://asterfield.dev).
+- Every page of the site says which address is its own (`canonical`), and the
+  picture in a profile's link preview has that address too. Both come from
+  `APP_URL`, whatever name the page was asked by.
+- For the operator: the default of `APP_URL` in `deploy/ws04/compose.yaml` is
+  the new address. A value in `.env` wins over it and has to be changed. What
+  else the move takes, in order, with the redirect rule for the old address and
+  the way back, is in `docs/releases.md`, "The move to maply.asterfield.dev".
 
 ### Fixed
 

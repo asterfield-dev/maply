@@ -37,7 +37,10 @@ player, and production-minded.
   forwards the same card with `shareMessage` through `POST /api/share`.
 - The service will be one Go binary (module `github.com/asterfield-dev/maply`): the
   bot with its scheduler, the HTTP API, the static Mini App and the place
-  images, all from one process behind a Cloudflare Tunnel at `maply.ws04.cc`.
+  images, all from one process behind a Cloudflare Tunnel at
+  `maply.asterfield.dev`. Every address of its own comes from `APP_URL`, never
+  from the request's host: messages in chats still open the old
+  `maply.ws04.cc` (`docs/releases.md`).
 - PostgreSQL is the only durable store. Domain tables live in a `maply` schema
   on the shared `core-postgres`, reached as `maply_core`. Telegram identity,
   presence and language are delegated to `core` through `core.touch` and

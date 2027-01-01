@@ -347,7 +347,7 @@ Letters work in any keyboard layout. Space never answers: it is the key a player
 
 Telegram Desktop opens the Mini App in a 384×694 window, which gets the phone's layout with the mouse's hints. Stretched past 1024 px, or full screen from the header's button (Telegram Desktop and the web clients, Bot API 8.0), it gets the computer's. The game keeps its state across the switch: the pin, the open map, the result.
 
-Temporary domain: `maply.ws04.cc`.
+The address: `maply.asterfield.dev`. Until January 2027 it was `maply.ws04.cc`, which still leads here for the messages already in chats.
 
 ### Accounts on the site
 
@@ -474,7 +474,7 @@ The review sheets show the panorama at about 4.4 px a degree and the game at 11.
 ```text
 maply (Go, one service on ws04)
   ├─ bot: long polling through tg, round scheduler, intrigues, results
-  ├─ HTTP API, site statics and place images (Cloudflare Tunnel, maply.ws04.cc)
+  ├─ HTTP API, site statics and place images (Cloudflare Tunnel, maply.asterfield.dev)
   └─ curation: CLI and the operator's service chat
 
 frontend (statics from the same service on ws04): game, archive, OG images
@@ -506,6 +506,6 @@ maply. The bot's username is `@maplyin_bot`, confirmed by the owner on 22 Octobe
 
 ## Open questions
 
-1. A permanent domain. For now the site temporarily lives at `maply.ws04.cc`. On a move, `/setdomain` in BotFather (Telegram Login), links in results and the app address in Mapillary need to change.
+1. ~~A permanent domain.~~ Decided on 1 January 2027: `maply.asterfield.dev`. What the move from `maply.ws04.cc` takes is in [`releases.md`](releases.md#the-move-to-maplyasterfielddev).
 2. ~~Time zone for languages other than ru, uk and be.~~ Decided on 22 October: the chat's own zone, picked by a group admin, with the language's capital as the default.
 3. Whether "Voice of the place" is needed at launch. Without TTS six intrigue types remain, which is enough for a week.
