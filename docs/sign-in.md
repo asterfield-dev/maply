@@ -7,6 +7,11 @@ in `.env`, its button on the site is greyed out and the rest of the site
 works as before. The product side is in
 [`design.md`](design.md), under "Accounts on the site".
 
+With `ASTERFIELD_ISSUER` set the site has one way in instead, the
+[Asterfield account](#6-the-asterfield-account), and people connect Telegram
+and Google there. Keep the four keys below in `.env` all the same: they are
+the way back.
+
 The addresses below are for production, `APP_URL=https://maply.ws04.cc`. A
 test bot on another address registers its own.
 
@@ -100,3 +105,98 @@ in `.env` and nowhere else; `.env.example` has the names only.
 Before the first deploy with sign-in, apply core migration 021
 (`core.touch_person`): a Telegram sign-in records the person with it, without
 a chat, so nobody is put on the morning post by signing in.
+
+## 6. The Asterfield account
+
+One account for everything of Asterfield, with a server and a site of its own
+(`asterfield-dev/account`; the contract is its `docs/design.md`). maply is one
+of its services: it asks for `openid telegram google` and gets the person's
+number for maply (`sub`), the ids of their Telegrams with the main one first
+and its name, and the account numbers of their Googles. No mail address and no
+phone number.
+
+### Set it up
+
+1. In the account's list of services, `clients.json`, maply has the redirect
+   address `https://maply.ws04.cc/auth/asterfield/callback` and the events'
+   address `https://maply.ws04.cc/auth/asterfield/events`. Its secret is made
+   on the account's side.
+2. Add to maply's `.env`:
+
+   ```sh
+   ASTERFIELD_ISSUER=https://<the account's address>
+   ASTERFIELD_CLIENT_ID=maply
+   ASTERFIELD_CLIENT_SECRET=
+   ```
+
+   `ASTERFIELD_CLIENT_SECRET_FILE` names a file with the secret instead. The
+   issuer is what the account's own `/.well-known/openid-configuration` says
+   in `issuer`. With an issuer and without an id, a secret or `APP_URL` the
+   service refuses to start.
+3. Restart. The log's `site sign-in` line says `asterfield=true`.
+
+To go back, take `ASTERFIELD_ISSUER` away and restart; the other lines may
+stay. The two buttons are back, everybody keeps their account, and nobody is
+signed out. An account whose second Google came from the Asterfield account
+opens with either Google then.
+
+### What changes for people
+
+- Nobody is signed out by the change. A session from before lasts its 90 days.
+- "Sign in" is one button to the account. The accounts page leads there
+  instead of linking and unlinking; signing out on every device and deleting
+  the maply account stay maply's. The Mini App's accounts page opens the
+  account in the phone's browser.
+- The Mini App needs no ticket for Google any more: the person signs in to
+  the account with Telegram and connects Google there. `/api/account/ticket`
+  and the old link buttons answer with the account's address, so a page opened
+  before works, and a ticket or a sign-in under way comes to its end.
+- After a sign-out in maply the next sign-in asks who it is (`prompt=login`),
+  though the browser may be signed in to the account still: the next person
+  at a shared computer is not let in as the last one.
+
+### Whose account it is
+
+By the `sub`, then by the main Telegram, then by a Google, else a new one. So
+everybody who had an account finds it. Who plays in the bot has no account
+until they sign in on the site; if their Google leads to an account of another
+Telegram, they get an account of their own Telegram and not that one.
+
+When the Telegram and the Google of one person were two accounts here, they
+become one at that sign-in, by the rules of a link (`design.md`, "Merging"): a
+closed day is never rewritten. Two accounts that each have a Telegram are
+never joined. The main Telegram's is opened, the other stays as it is, and
+making that Telegram the main one in the account opens it.
+
+### Events
+
+The account posts a signed token to `/auth/asterfield/events` when something
+happens outside of a sign-in, and again for seven days until the answer is 200
+or 204. Each is done once, by its `jti`, which is kept for eight days.
+
+| Event | What maply does |
+|:--|:--|
+| signed out everywhere there | ends the sessions that came of that account; those of a Telegram or Google sign-in from before stay |
+| another set of Telegrams, or another main one | the account follows: what was removed there is unlinked here as on the site, and with another main Telegram the person plays as that one |
+| two Asterfield accounts became one | their two accounts here become one by the rules above, and the browsers of both stay signed in |
+| the Asterfield account is deleted | forgets the `sub` and ends its sessions. The maply account stays until the person deletes it |
+
+A token that is not the account's, not for maply, older than five minutes or
+not an event gets 400. 503 means "later": the account's keys could not be
+read, the database is away, or `ASTERFIELD_ISSUER` is not set.
+
+### When the account's server is down
+
+Nobody signs in anew: the button comes back with "Sign-in is unavailable right
+now". Everybody signed in plays on, as maply asks the account nothing between
+sign-ins. Events wait on the account's side.
+
+### Check it
+
+1. Sign in on the site. An account from before opens with its days and name.
+2. In the account, sign out everywhere: the site shows "Sign in" after a
+   reload.
+3. In the Mini App, open Accounts: the button opens the account in the
+   phone's browser.
+
+On a computer, `docs/dev-stand.md` has the whole of it with made-up people.

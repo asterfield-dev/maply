@@ -16,6 +16,22 @@ See [`docs/versioning.md`](docs/versioning.md) for what the numbers mean and
 - The foot of the menu and `/about` say in one line that maply is part of
   Asterfield, along with framy and ranky, with a link to each, in all sixteen
   languages.
+- Sign-in through the Asterfield account, one account for everything of
+  Asterfield, when the server is set to it. The site then has one "Sign in"
+  button, and Telegram and Google are connected and removed in that account;
+  the accounts page and the Mini App lead there. Everybody finds the account,
+  the name and the days they had, a guest keeps the game they played before
+  signing in, and nobody is signed out. If a person's Telegram and Google were
+  two maply accounts, signing in makes them one, and no finished day changes.
+  `/privacy` and `/about` say what maply gets from it, in all sixteen
+  languages.
+- For the operator: migration 033 adds two tables and a column and changes
+  nothing that is there, so the version before runs on the same database.
+  The new settings are `ASTERFIELD_ISSUER`, `ASTERFIELD_CLIENT_ID` and
+  `ASTERFIELD_CLIENT_SECRET` or `ASTERFIELD_CLIENT_SECRET_FILE`. Without the
+  issuer everything works as before; taking it away brings the two buttons
+  back. Keep the Telegram and Google keys either way. The steps are in
+  `docs/sign-in.md`.
 
 ### Fixed
 

@@ -154,7 +154,7 @@ The curation scripts need a Mapillary client token in `.env`; see
 | [Architecture](docs/architecture.md) | Repository layout, packages, data flow |
 | [Versioning](docs/versioning.md) | Pre-release and stable version line |
 | [Release process](docs/releases.md) | Changelog, GitHub Release, deploying |
-| [Sign-in](docs/sign-in.md) | Telegram and Google keys for the site |
+| [Sign-in](docs/sign-in.md) | Telegram, Google and the Asterfield account as the ways in on the site |
 | [Project board](https://github.com/orgs/asterfield-dev/projects/4) | Every task and its status |
 
 ---

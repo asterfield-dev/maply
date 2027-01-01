@@ -13,7 +13,8 @@ player, and production-minded.
 - The Go service has config, the database with embedded migrations, Telegram
   long polling that records people and chats in `core`, the game calendar,
   scoring over embedded Natural Earth borders, the HTTP API, sign-in on the
-  site with Telegram and Google (`docs/sign-in.md`) and `/healthz`. It
+  site with Telegram and Google, or through the Asterfield account
+  (`docs/sign-in.md`), and `/healthz`. It
   serves the Mini App from `web/app/` (package `web`). Next to it are the
   original single-file prototype (`web/prototype/index.html`), the curation
   scripts (`scripts/curation/`) and the source measurements
@@ -193,7 +194,10 @@ the diff looks like.
   guests' answers. Such a row, kept for an account with Telegram, is marked
   late and is the person's answer of the day: `/api/guess` and the bot take
   no other. A Telegram answer is never replaced. The Mini App's ticket
-  links Google but never merges two accounts.
+  links Google but never merges two accounts. The Asterfield account merges
+  by the same code and the same deadlines, at a sign-in or by an event, and
+  never two accounts that each have a Telegram
+  (`internal/db/asterfield.go`).
 - A name typed on the site is not checked: bot posts call that player "Guest".
   The site's write endpoints take only JSON from maply's own pages.
 - A profile shows its owner every scored day, today's too, signed in on
@@ -332,6 +336,15 @@ the diff looks like.
   starts a new one. Writes authenticated by the cookie take only JSON from
   maply's own pages. The sign-in log carries the result code only: no
   Telegram id, no Google sub, no address.
+- The Asterfield account (`ASTERFIELD_ISSUER`) is an OpenID provider like the
+  two, and the one way in when it is set. Without it nothing of it may show:
+  the same buttons, the same `/api/me`, the same `/privacy`, which has lines
+  of its own for each way in. Its callback also compares `iss`. Its events
+  (`/auth/asterfield/events`) are signed tokens for maply alone, each `jti`
+  done once; what cannot be checked or done now is answered 503, never 2xx,
+  or it is lost. maply asks it nothing between sign-ins, so a signed-in
+  person plays on while it is away. A session keeps the `sub` it came of,
+  and its sign-out ends those sessions only.
 - A Telegram sign-in records the person with `core.touch_person`, never
   `core.touch`. There are no `/start link_…` links: the Mini App links Google
   with a five-minute ticket that the phone's browser confirms by name first.
