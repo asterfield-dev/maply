@@ -53,6 +53,8 @@ type AsterfieldPerson struct {
 	// GoogleSubs are their Googles' numbers there. nil is not told, which
 	// leaves what was told before; empty is none.
 	GoogleSubs []string
+	// Version is higher after every change of these, 0 when it is not said.
+	Version int64
 }
 
 func (p AsterfieldPerson) valid() bool {
@@ -138,6 +140,13 @@ func (s *Store) SignInAsterfield(ctx context.Context, in AsterfieldSignIn, guest
 		if err := stillIn(ctx, tx, in.Sub, in.SID, in.At); err != nil {
 			return err
 		}
+		if l, _, err := linkOf(ctx, tx, in.Sub); err != nil {
+			return err
+		} else if l.version > in.Version {
+			// What they had when they signed in is not what they have now. The
+			// next sign-in says what that is.
+			return ErrSignedOut
+		}
 		var err error
 		acc, res, err = s.place(ctx, tx, in.AsterfieldPerson, guest, rules)
 		return err
@@ -210,7 +219,8 @@ type AsterfieldEvent struct {
 	// ID is its jti; the same one a second time does nothing.
 	ID   string
 	Kind AsterfieldEventKind
-	// Person is who it is about, with their sign-ins for AsterfieldIdentities.
+	// Person is who it is about, with their sign-ins for AsterfieldIdentities,
+	// and with those they had for an AsterfieldSignOut of everything.
 	Person AsterfieldPerson
 	// SID is the browser of an AsterfieldSignOut, empty for all of them.
 	SID string
@@ -250,16 +260,18 @@ func (s *Store) ApplyAsterfield(ctx context.Context, ev AsterfieldEvent, rules R
 		}
 		switch ev.Kind {
 		case AsterfieldSignOut:
-			return signOut(ctx, tx, sub, ev.SID, ev.At)
+			return signOut(ctx, tx, ev.Person, ev.SID, ev.At)
 		case AsterfieldDisconnected, AsterfieldDeleted:
-			if err := signOut(ctx, tx, sub, "", ev.At); err != nil {
+			if err := signOut(ctx, tx, ev.Person, "", ev.At); err != nil {
 				return err
 			}
 			return s.forget(ctx, tx, sub, rules)
 		case AsterfieldMerged:
 			return s.mergeSubs(ctx, tx, sub, ev.From, ev.At, rules)
 		case AsterfieldIdentities:
-			if _, linked, err := linkOf(ctx, tx, sub); err != nil || !linked {
+			// An older one that comes last says nothing new, and would put the
+			// person back to where they were.
+			if l, linked, err := linkOf(ctx, tx, sub); err != nil || !linked || l.version > ev.Person.Version {
 				return err
 			}
 			_, _, err := s.place(ctx, tx, ev.Person, "", rules)
@@ -301,12 +313,13 @@ type asterfieldLink struct {
 	// takenBy is the sub that has now what this one was said to have, since
 	// maply last heard of this one.
 	takenBy string
+	version int64
 }
 
 func linkOf(ctx context.Context, q querier, sub string) (asterfieldLink, bool, error) {
 	var l asterfieldLink
-	err := q.QueryRow(ctx, `SELECT account_id::text, telegram_ids, google_subs, COALESCE(taken_by, '') FROM asterfield_link WHERE sub = $1`, sub).
-		Scan(&l.account, &l.telegram, &l.google, &l.takenBy)
+	err := q.QueryRow(ctx, `SELECT account_id::text, telegram_ids, google_subs, COALESCE(taken_by, ''), version FROM asterfield_link WHERE sub = $1`, sub).
+		Scan(&l.account, &l.telegram, &l.google, &l.takenBy, &l.version)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return asterfieldLink{}, false, nil
 	}
@@ -316,7 +329,7 @@ func linkOf(ctx context.Context, q querier, sub string) (asterfieldLink, bool, e
 	return l, true, nil
 }
 
-func setLink(ctx context.Context, tx pgx.Tx, sub, accountID string, telegram []int64, google []string) error {
+func setLink(ctx context.Context, tx pgx.Tx, sub, accountID string, telegram []int64, google []string, version int64) error {
 	if telegram == nil {
 		telegram = []int64{}
 	}
@@ -324,9 +337,9 @@ func setLink(ctx context.Context, tx pgx.Tx, sub, accountID string, telegram []i
 		google = []string{}
 	}
 	if _, err := tx.Exec(ctx, `
-		INSERT INTO asterfield_link (sub, account_id, telegram_ids, google_subs) VALUES ($1, $2, $3, $4)
+		INSERT INTO asterfield_link (sub, account_id, telegram_ids, google_subs, version) VALUES ($1, $2, $3, $4, $5)
 		ON CONFLICT (sub) DO UPDATE SET account_id = EXCLUDED.account_id, telegram_ids = EXCLUDED.telegram_ids,
-		       google_subs = EXCLUDED.google_subs, taken_by = NULL, told_at = now()`, sub, accountID, telegram, google); err != nil {
+		       google_subs = EXCLUDED.google_subs, taken_by = NULL, version = EXCLUDED.version, told_at = now()`, sub, accountID, telegram, google, version); err != nil {
 		return fmt.Errorf("asterfield link: %w", err)
 	}
 	// The browsers this person signed in with are where the person is now.
@@ -339,8 +352,11 @@ func setLink(ctx context.Context, tx pgx.Tx, sub, accountID string, telegram []i
 // signOut ends the sessions the person began at the time at or before it: of
 // one browser with a sid, else all of them, those from before the Asterfield
 // account too, in the account they are in and in those of their other
-// Telegrams. The time is kept for a sign-in that is on its way.
-func signOut(ctx context.Context, tx pgx.Tx, sub, sid string, at time.Time) error {
+// Telegrams: of the ones maply knows of, and of the ones p had when it
+// happened, which may be gone since. The time is kept for a sign-in that is on
+// its way.
+func signOut(ctx context.Context, tx pgx.Tx, p AsterfieldPerson, sid string, at time.Time) error {
+	sub := p.Sub
 	if _, err := tx.Exec(ctx, `
 		INSERT INTO asterfield_out (sub, sid, out_at) VALUES ($1, $2, $3)
 		ON CONFLICT (sub, sid) DO UPDATE SET out_at = GREATEST(asterfield_out.out_at, EXCLUDED.out_at), received_at = now()`, sub, sid, at); err != nil {
@@ -353,11 +369,12 @@ func signOut(ctx context.Context, tx pgx.Tx, sub, sid string, at time.Time) erro
 		return nil
 	}
 	const theirs = ` (SELECT a.id FROM account a JOIN asterfield_link l
-		ON l.account_id = a.id OR a.telegram_user_id = ANY(l.telegram_ids) OR a.google_sub = ANY(l.google_subs) WHERE l.sub = $1)`
-	if _, err := tx.Exec(ctx, `DELETE FROM session WHERE (asterfield_sub = $1 OR account_id IN`+theirs+`) AND date_trunc('second', created_at) <= $2`, sub, at); err != nil {
+		ON l.account_id = a.id OR a.telegram_user_id = ANY(l.telegram_ids) OR a.google_sub = ANY(l.google_subs) WHERE l.sub = $1
+		UNION ALL SELECT id FROM account WHERE telegram_user_id = ANY($3::bigint[]) OR google_sub = ANY($4::text[]))`
+	if _, err := tx.Exec(ctx, `DELETE FROM session WHERE (asterfield_sub = $1 OR account_id IN`+theirs+`) AND date_trunc('second', created_at) <= $2`, sub, at, p.TelegramIDs, p.GoogleSubs); err != nil {
 		return fmt.Errorf("asterfield: sign out: sessions: %w", err)
 	}
-	if _, err := tx.Exec(ctx, `DELETE FROM link_ticket WHERE account_id IN`+theirs+` AND date_trunc('second', created_at) <= $2`, sub, at); err != nil {
+	if _, err := tx.Exec(ctx, `DELETE FROM link_ticket WHERE account_id IN`+theirs+` AND date_trunc('second', created_at) <= $2`, sub, at, p.TelegramIDs, p.GoogleSubs); err != nil {
 		return fmt.Errorf("asterfield: sign out: tickets: %w", err)
 	}
 	return nil
@@ -596,7 +613,7 @@ func (s *Store) place(ctx context.Context, tx pgx.Tx, p AsterfieldPerson, guest 
 			return acc, res, err
 		}
 	}
-	if err := setLink(ctx, tx, p.Sub, base.ID, p.TelegramIDs, google); err != nil {
+	if err := setLink(ctx, tx, p.Sub, base.ID, p.TelegramIDs, google, p.Version); err != nil {
 		return acc, res, err
 	}
 	if err := dropStrangers(ctx, tx, p.Sub, append(touched, base.ID)...); err != nil {
@@ -764,7 +781,7 @@ func (s *Store) mergeSubs(ctx context.Context, tx pgx.Tx, sub, from string, at t
 	if from == sub {
 		return nil
 	}
-	if err := signOut(ctx, tx, from, "", at); err != nil {
+	if err := signOut(ctx, tx, AsterfieldPerson{Sub: from}, "", at); err != nil {
 		return err
 	}
 	b, ok, err := linkOf(ctx, tx, from)
@@ -788,7 +805,7 @@ func (s *Store) mergeSubs(ctx context.Context, tx pgx.Tx, sub, from string, at t
 	if _, err := tx.Exec(ctx, `DELETE FROM asterfield_link WHERE sub = $1`, from); err != nil {
 		return fmt.Errorf("asterfield: merge: %w", err)
 	}
-	if err := setLink(ctx, tx, sub, account, telegram, google); err != nil {
+	if err := setLink(ctx, tx, sub, account, telegram, google, max(a.version, b.version)); err != nil {
 		return err
 	}
 	return dropStrangers(ctx, tx, sub, account)

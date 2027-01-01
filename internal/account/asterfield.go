@@ -91,6 +91,7 @@ type asterfieldClaims struct {
 	Username    string   `json:"telegram_username"`
 	Language    string   `json:"telegram_language"`
 	GoogleSubs  []string `json:"google_sub"`
+	Version     int64    `json:"identities_version"`
 }
 
 // telegrams are the person's Telegrams, the main one first.
@@ -115,7 +116,7 @@ func (s *Service) asterfieldPerson(ctx context.Context, tok *oidc.Token) (db.Ast
 	if err := tok.Claims(&c); err != nil {
 		return db.AsterfieldPerson{}, errors.New("unreadable claims")
 	}
-	p := db.AsterfieldPerson{Sub: tok.Subject, TelegramIDs: c.telegrams(), GoogleSubs: c.GoogleSubs}
+	p := db.AsterfieldPerson{Sub: tok.Subject, TelegramIDs: c.telegrams(), GoogleSubs: c.GoogleSubs, Version: c.Version}
 	if p.GoogleSubs == nil {
 		// maply asked for them: none were named because there are none.
 		p.GoogleSubs = []string{}
@@ -266,10 +267,14 @@ func asterfieldEvent(got *oidc.Event) (db.AsterfieldEvent, error) {
 	case EventSignOut:
 		// maply was disconnected there, which ends more than the sessions.
 		var b struct {
+			asterfieldClaims
 			Disconnected bool `json:"disconnected"`
 		}
 		if json.Unmarshal(got.Body, &b) != nil {
 			return ev, bad
+		}
+		if got.SID == "" {
+			ev.Person.TelegramIDs, ev.Person.GoogleSubs = b.telegrams(), b.GoogleSubs
 		}
 		ev.Kind = db.AsterfieldSignOut
 		if b.Disconnected {
@@ -293,7 +298,7 @@ func asterfieldEvent(got *oidc.Event) (db.AsterfieldEvent, error) {
 			return ev, bad
 		}
 		ev.Kind = db.AsterfieldIdentities
-		ev.Person.TelegramIDs, ev.Person.GoogleSubs = c.telegrams(), c.GoogleSubs
+		ev.Person.TelegramIDs, ev.Person.GoogleSubs, ev.Person.Version = c.telegrams(), c.GoogleSubs, c.Version
 	}
 	return ev, nil
 }

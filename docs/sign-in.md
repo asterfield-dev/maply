@@ -225,12 +225,16 @@ or 204. Each is done once, by its `jti`, which is kept for eight days.
 
 | Event | What maply does |
 |:--|:--|
-| signed out (`backchannel-logout`) | ends every session of the person that began not later than `toe`, those of a Telegram or Google sign-in from before too |
+| signed out (`backchannel-logout`) | ends every session of the person that began not later than `toe`, those of a Telegram or Google sign-in from before too: of what maply knows they have, and of what the event names. That is what they had when it happened, and maply may have heard already that some of it is gone |
 | the same with a `sid` | ends the sessions that came of that one browser's session in the account |
 | the same with `"disconnected": true` | maply was disconnected, as above |
 | another set of Telegrams, or another main one (`identities-changed`) | the account follows: what was removed there is unlinked here as on the site, and with another main Telegram the person plays as that one |
 | two Asterfield accounts became one (`account-merged`) | their two accounts here become one by the rules above. The account signs the person out of both: the browsers of the other one end with this event, those of the one that stays with the sign-out beside it, whichever comes first |
 | the Asterfield account is deleted (`account-deleted`) | as above. The maply account stays until the person deletes it |
+
+`identities_version` says which of two things the account said of a person is the
+newer. maply keeps the last one with the link: an older event changes nothing,
+and an older ID token comes back with "expired", as the next one is right.
 
 `toe` is when it happened. maply keeps the last one of each person for an hour
 and opens no session with an ID token from before it: a sign-in that a

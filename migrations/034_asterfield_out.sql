@@ -14,6 +14,10 @@ ALTER TABLE account DROP CONSTRAINT IF EXISTS account_check;
 -- along, who came back before maply heard that they had left.
 ALTER TABLE asterfield_link ADD COLUMN IF NOT EXISTS taken_by TEXT;
 
+-- Asterfield's own count of the changes of a person: of two things it said of
+-- them it tells which is the newer, whichever maply heard last.
+ALTER TABLE asterfield_link ADD COLUMN IF NOT EXISTS version BIGINT NOT NULL DEFAULT 0;
+
 -- The session of the browser at Asterfield that let this one in, its `sid`: a
 -- sign-out of that browser ends these. created_at of such a session is the
 -- time of its sign-in by Asterfield's clock, the `iat` of the ID token, which

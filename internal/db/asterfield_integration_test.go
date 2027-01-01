@@ -504,6 +504,69 @@ func TestAsterfieldSignOut(t *testing.T) {
 	}
 }
 
+// Something was removed in Asterfield, and maply hears of the sign-out that
+// came with it last. It knows of that no more, so the sign-out says whose it is.
+func TestAsterfieldSignOutOfWhatIsGone(t *testing.T) {
+	s := testStore(t)
+	threePeople(t, s)
+	p := AsterfieldPerson{Sub: "s", TelegramIDs: []int64{1, 2}, GoogleSubs: []string{"g"}, Version: 4}
+	own(t, s, 1, telegramID(1))
+	second, mail := own(t, s, 2, telegramID(2)), own(t, s, 3, googleID("g2"))
+	own(t, s, 4, telegramID(3))
+	enter(t, s, p, "", closedRules)
+	told(t, s, AsterfieldEvent{Kind: AsterfieldIdentities, Person: AsterfieldPerson{Sub: "s", TelegramIDs: []int64{1}, GoogleSubs: []string{}, Version: 6}}, closedRules)
+	if err := s.CreateSession(context.Background(), Session{Hash: [32]byte{5}, AccountID: second.ID, Via: KindTelegram, Created: at.Add(time.Minute), Expires: time.Now().Add(time.Hour)}); err != nil {
+		t.Fatal(err)
+	}
+	had := AsterfieldPerson{Sub: "s", TelegramIDs: []int64{1, 2}, GoogleSubs: []string{"g", "g2"}}
+	told(t, s, AsterfieldEvent{Kind: AsterfieldSignOut, Person: had, At: at.Add(time.Second)}, closedRules)
+	for n, want := range map[byte]string{1: "", 2: "", 3: "", 5: second.ID} {
+		if got := sees(t, s, n); got != want {
+			t.Errorf("browser %d is in %q, want %q (%s)", n, got, want, mail.ID)
+		}
+	}
+	if sees(t, s, 4) == "" {
+		t.Error("somebody else is out")
+	}
+}
+
+// What Asterfield said before does not undo what it said since, whichever maply
+// hears last, in an event or from a sign-in that was on its way.
+func TestAsterfieldOlderNewsComesLast(t *testing.T) {
+	ctx := context.Background()
+	s := testStore(t)
+	threePeople(t, s)
+	was := AsterfieldPerson{Sub: "s", TelegramIDs: []int64{1}, GoogleSubs: []string{"g"}, Version: 2}
+	is := AsterfieldPerson{Sub: "s", TelegramIDs: []int64{1}, GoogleSubs: []string{}, Version: 3}
+	a, _ := enter(t, s, was, "", closedRules)
+	same := func(name string) {
+		t.Helper()
+		got, ok, err := s.AccountByID(ctx, a.ID)
+		if err != nil || !ok || got.GoogleSub != "" || got.TelegramUserID != 1 {
+			t.Errorf("%s: %+v %v %v", name, got, ok, err)
+		}
+	}
+	told(t, s, AsterfieldEvent{Kind: AsterfieldIdentities, Person: is}, closedRules)
+	same("the Google is gone")
+	told(t, s, AsterfieldEvent{Kind: AsterfieldIdentities, Person: was}, closedRules)
+	same("older news")
+	if _, _, err := s.SignInAsterfield(ctx, AsterfieldSignIn{AsterfieldPerson: was, At: at.Add(time.Hour)}, "", closedRules); !errors.Is(err, ErrSignedOut) {
+		t.Errorf("an older sign-in = %v", err)
+	}
+	same("an older sign-in")
+	// Two that became one have the newest of both.
+	enter(t, s, AsterfieldPerson{Sub: "other", TelegramIDs: []int64{2}, Version: 9}, "", closedRules)
+	told(t, s, AsterfieldEvent{Kind: AsterfieldMerged, Person: AsterfieldPerson{Sub: "s"}, From: "other"}, closedRules)
+	was.Version = 8
+	told(t, s, AsterfieldEvent{Kind: AsterfieldIdentities, Person: was}, closedRules)
+	same("older news of one that was joined")
+	was.Version = 10
+	told(t, s, AsterfieldEvent{Kind: AsterfieldIdentities, Person: was}, closedRules)
+	if got, _, _ := s.AccountByID(ctx, a.ID); got.GoogleSub != "g" {
+		t.Errorf("newer news: %+v", got)
+	}
+}
+
 // Who deletes their Asterfield account, or disconnects maply, is out here and
 // keeps the game.
 func TestAsterfieldIsLeft(t *testing.T) {
