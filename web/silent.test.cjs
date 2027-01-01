@@ -91,12 +91,13 @@ test("a page drawn ahead of its visit waits for the visit", () => {
   assert.ok(open(browser(), "/", { prerendering: true }));
 });
 
-// accountBoot() of account.js on a page at `at`, with what /api/me says. silent is what silent.js does when it is loaded.
+// accountBoot() of account.js on a page at `at`, with what /api/me says. goes is what silent.js does when it is loaded,
+// and b the browser.
 async function boot(at, me, opts = {}) {
-  const u = new URL(at, "https://maply.test"), did = [];
+  const u = new URL(at, "https://maply.test"), did = [], b = opts.b || browser();
   const window = { SILENT: opts.leaving };
   const context = {
-    window, inTg: !!opts.inTg, SITE: true, URLSearchParams, Promise, addEventListener() {},
+    window, localStorage: b.localStorage, inTg: !!opts.inTg, SITE: true, URLSearchParams, Promise, addEventListener() {},
     location: { pathname: u.pathname, search: u.search, hash: u.hash },
     history: { replaceState: (_, __, to) => did.push("address " + to) },
     get: async (p) => { did.push("GET " + p); return me; }, reply: async (r) => r,
@@ -125,6 +126,21 @@ test("nobody else waits for anything: signed in, a guest, in Telegram", async ()
   assert.deepEqual((await boot("/", null, { inTg: true })).did, ["game"]);
   // How a sign-in ended is said first.
   assert.deepEqual((await boot("/days?auth=expired", { account: null, silent: true })).did, ["address /days", "GET /api/me", "game"]);
+});
+
+test("the hour is over once somebody is in, and not before", async () => {
+  const b = browser();
+  assert.ok(open(b, "/"));
+  for (const me of [{ account: null }, { account: null, silent: true }, null]) {
+    await boot("/", me, { b });
+    assert.equal(open(b, "/"), null);
+  }
+  await boot("/?auth=ok", { account: { telegram: null } }, { b });
+  assert.ok(open(b, "/"));
+  // Where nothing is kept there is nothing to take away, and the game begins.
+  const refuses = browser();
+  refuses.localStorage.removeItem = () => { throw new Error("denied"); };
+  assert.ok((await boot("/", { account: { telegram: null } }, { b: refuses })).did.includes("game"));
 });
 
 test("a fragment outlives the result of a sign-in, and a ticket does not", async () => {

@@ -35,6 +35,9 @@ async function accountBoot() {
   try { ME = await reply(await get("/api/me")); } catch { ME = null; }
   // The session of this browser has ended elsewhere, and only now is that known.
   if (ME && ME.silent && !ACCT.code && !ACCT.ticket) await acctSilent();
+  // Once somebody is in there is no circle to fear, and the hour of silent.js is over: who signs out on another site of
+  // Asterfield and in again is let in here too.
+  if (ME && ME.account) try { localStorage.removeItem("maply.silent"); } catch {}
   if (ME && ME.account && ME.account.telegram) SITE = false;
 }
 const acctSilent = () => new Promise((done) => {

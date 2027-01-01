@@ -178,7 +178,9 @@ byte: nobody waits to hear that there is nothing to do.
 
 - the page is in Telegram, or in a frame,
 - it went within the last hour (`maply.silent` in `localStorage`), or the time
-  cannot be written there: this is what keeps it from going round in a circle,
+  cannot be written there: this is what keeps it from going round in a circle.
+  `account.js` takes the time away when somebody is in, so whoever signs out on
+  framy and in again within the hour is let in here too,
 - the address brings the result of a sign-in or a ticket, which are to be read
   first, or is longer than `return_to` may be.
 
