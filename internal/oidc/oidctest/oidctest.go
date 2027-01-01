@@ -9,6 +9,11 @@
 // A sign-in is approved at once as the identity SignInAs set, or, with none
 // set, the authorization endpoint shows a page to pick one of People or to
 // cancel, which is what the stand shows its user.
+//
+// As the Asterfield account it also remembers who is signed in in a browser,
+// in a cookie, and says that somebody is with the mark every site reads. So it
+// answers prompt=none as the real one does. Its /account is a page to sign in
+// and out there, and to disconnect the service.
 package oidctest
 
 import (
@@ -83,10 +88,7 @@ func (p *Provider) EventTokenAs(typ string, key *rsa.PrivateKey, sub, jti string
 }
 
 func (p *Provider) eventClaims(sub, jti string, events map[string]any, edit func(map[string]any)) map[string]any {
-	now := time.Now()
-	if p.Now != nil {
-		now = p.Now()
-	}
+	now := p.now()
 	c := map[string]any{"iss": p.Issuer, "aud": p.ClientID, "sub": sub, "jti": jti,
 		"iat": now.Unix(), "toe": now.Unix(), "exp": now.Add(2 * time.Minute).Unix(), "events": events}
 	if edit != nil {
@@ -94,6 +96,13 @@ func (p *Provider) eventClaims(sub, jti string, events map[string]any, edit func
 	}
 	return c
 }
+
+const (
+	// MarkCookie is the Asterfield account's word that somebody is signed in.
+	MarkCookie = "asterfield"
+	// hereCookie is who, by their sub, with the time they signed in.
+	hereCookie = "fake_asterfield"
+)
 
 // Label is how the picking page names the identity.
 func (id Identity) Label() string {
@@ -113,6 +122,7 @@ func (id Identity) Label() string {
 type code struct {
 	challenge, nonce, redirect string
 	who                        Identity
+	since                      time.Time
 	used                       bool
 }
 
@@ -137,6 +147,8 @@ type Provider struct {
 	people   []Identity
 	deny     bool
 	down     bool
+	refuse   string
+	gone     map[string]bool
 	codes    map[string]*code
 	waiting  map[string]pending
 	edit     func(map[string]any)
@@ -152,7 +164,7 @@ type Provider struct {
 // a path in issuer is the prefix of every endpoint.
 func New(issuer, clientID, secret string, telegram bool) *Provider {
 	return &Provider{Issuer: strings.TrimRight(issuer, "/"), ClientID: clientID, ClientSecret: secret, Telegram: telegram,
-		codes: map[string]*code{}, waiting: map[string]pending{}}
+		codes: map[string]*code{}, waiting: map[string]pending{}, gone: map[string]bool{}}
 }
 
 // Start serves a new provider on a test server that closes with the test.
@@ -186,7 +198,35 @@ func (p *Provider) SetPeople(people []Identity) {
 	p.people = append([]Identity(nil), people...)
 }
 
-// Down makes the discovery document fail, as a provider that is away.
+// RefuseSilently makes every prompt=none end with this error, or with "" as
+// the browser's own sign-in there has it.
+func (p *Provider) RefuseSilently(e string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.refuse = e
+}
+
+// Disconnect is a person who disconnected the service: it is not let in again
+// before they say so on a page.
+func (p *Provider) Disconnect(sub string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.gone[sub] = true
+}
+
+// Mark is what a browser has after a sign-in there at since: the mark for
+// every site, and the provider's own cookie.
+func (p *Provider) Mark(who Identity, since time.Time) []*http.Cookie {
+	out := []*http.Cookie{{Name: MarkCookie, Value: "1"}, {Name: hereCookie, Value: url.QueryEscape(who.Sub) + "." + strconv.FormatInt(since.Unix(), 10)}}
+	for _, c := range out {
+		c.Path, c.MaxAge, c.SameSite = "/", 86400, http.SameSiteLaxMode
+	}
+	out[0].Secure = true
+	return out
+}
+
+// Down makes the discovery document and /healthz fail, as a provider that is
+// away.
 func (p *Provider) Down(down bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -269,6 +309,10 @@ func (p *Provider) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		p.serveAuthorize(w, r)
 	case r.Method == http.MethodGet && path == "/end_session" && p.Asterfield:
 		p.serveEndSession(w, r)
+	case r.Method == http.MethodGet && path == "/healthz" && p.Asterfield:
+		p.serveHealth(w)
+	case r.Method == http.MethodGet && path == "/account" && p.Asterfield:
+		p.serveAccount(w, r)
 	case r.Method == http.MethodGet && path == "/auth/pick":
 		p.servePick(w, r)
 	case r.Method == http.MethodPost && path == "/token":
@@ -307,9 +351,102 @@ func (p *Provider) serveDiscovery(w http.ResponseWriter) {
 	_ = json.NewEncoder(w).Encode(doc)
 }
 
-// serveEndSession signs the browser out of the provider, which here is
-// nothing, and sends it back to the service, as the Asterfield account does
-// with a hint that is good.
+func (p *Provider) serveHealth(w http.ResponseWriter) {
+	p.mu.Lock()
+	down := p.down
+	p.mu.Unlock()
+	if down {
+		http.Error(w, "down", http.StatusServiceUnavailable)
+		return
+	}
+	_, _ = w.Write([]byte("ok"))
+}
+
+// here is who is signed in there in the browser, and since when.
+func (p *Provider) here(r *http.Request) (Identity, time.Time, bool) {
+	c, err := r.Cookie(hereCookie)
+	if err != nil {
+		return Identity{}, time.Time{}, false
+	}
+	sub, at, _ := strings.Cut(c.Value, ".")
+	sub, _ = url.QueryUnescape(sub)
+	sec, err := strconv.ParseInt(at, 10, 64)
+	if err != nil {
+		return Identity{}, time.Time{}, false
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	people := p.people
+	if p.next != nil {
+		people = append([]Identity{*p.next}, people...)
+	}
+	for _, who := range people {
+		if who.Sub == sub {
+			return who, time.Unix(sec, 0), true
+		}
+	}
+	return Identity{}, time.Time{}, false
+}
+
+func (p *Provider) leave(w http.ResponseWriter) {
+	for _, name := range []string{MarkCookie, hereCookie} {
+		http.SetCookie(w, &http.Cookie{Name: name, Path: "/", MaxAge: -1, SameSite: http.SameSiteLaxMode})
+	}
+}
+
+// serveAccount is the person's own page there, for the stand: signing in is
+// what they do on another site of Asterfield before they open this one.
+func (p *Provider) serveAccount(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	p.mu.Lock()
+	people := append([]Identity(nil), p.people...)
+	p.mu.Unlock()
+	if n, err := strconv.Atoi(q.Get("in")); err == nil && n >= 0 && n < len(people) {
+		for _, c := range p.Mark(people[n], p.now()) {
+			http.SetCookie(w, c)
+		}
+		http.Redirect(w, r, p.Issuer+"/account", http.StatusFound)
+		return
+	}
+	who, _, ok := p.here(r)
+	switch {
+	case q.Has("out"):
+		p.leave(w)
+	case q.Has("disconnect") && ok:
+		p.Disconnect(who.Sub)
+	default:
+		var b strings.Builder
+		b.WriteString(pageHead("Asterfield account"))
+		if ok {
+			p.mu.Lock()
+			gone := p.gone[who.Sub]
+			p.mu.Unlock()
+			state := "maply is let in without a question"
+			if gone {
+				state = "maply is disconnected"
+			}
+			fmt.Fprintf(&b, `<p>Signed in: %s. %s.</p><a class="no" href="?out">Sign out here</a><a class="no" href="?disconnect">Disconnect maply</a>`, html.EscapeString(who.Label()), state)
+		}
+		b.WriteString(`<p>Sign in, as on another site:</p>`)
+		for i, x := range people {
+			fmt.Fprintf(&b, `<a href="?in=%d">%s</a>`, i, html.EscapeString(x.Label()))
+		}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = w.Write([]byte(b.String()))
+		return
+	}
+	http.Redirect(w, r, p.Issuer+"/account", http.StatusFound)
+}
+
+func (p *Provider) now() time.Time {
+	if p.Now != nil {
+		return p.Now()
+	}
+	return time.Now()
+}
+
+// serveEndSession signs the browser out of the provider and sends it back to
+// the service, as the Asterfield account does with a hint that is good.
 func (p *Provider) serveEndSession(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	p.mu.Lock()
@@ -318,6 +455,8 @@ func (p *Provider) serveEndSession(w http.ResponseWriter, r *http.Request) {
 	to := q.Get("post_logout_redirect_uri")
 	if q.Get("id_token_hint") == "" || to == "" {
 		to = p.Issuer + "/account"
+	} else {
+		p.leave(w)
 	}
 	http.Redirect(w, r, to, http.StatusFound)
 }
@@ -343,40 +482,87 @@ func (p *Provider) serveAuthorize(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid_request", http.StatusBadRequest)
 		return
 	}
+	// Whoever a test signs in next is who signs in, not who did before.
+	if p.Asterfield && (q.Get("prompt") == "none" || q.Get("prompt") == "" && next == nil && !deny) && p.silently(w, r, q) {
+		return
+	}
 	switch {
 	case deny:
-		p.back(w, r, q, nil)
+		p.back(w, r, q, nil, time.Time{})
 	case next != nil:
-		p.back(w, r, q, next)
+		p.back(w, r, q, next, p.now())
 	default:
 		p.showPick(w, q)
 	}
 }
 
-// back sends the browser to the redirect URI with a code for who, or with
-// access_denied when who is nil.
-func (p *Provider) back(w http.ResponseWriter, r *http.Request, q url.Values, who *Identity) {
+// silently answers for whoever is signed in there in the browser, when there
+// is nothing to ask. With prompt=none it answers in any case.
+func (p *Provider) silently(w http.ResponseWriter, r *http.Request, q url.Values) bool {
+	none := q.Get("prompt") == "none"
+	who, since, ok := p.here(r)
+	p.mu.Lock()
+	refuse, gone := p.refuse, p.gone[who.Sub]
+	p.mu.Unlock()
+	switch {
+	case none && refuse != "":
+	case ok && !gone:
+		p.back(w, r, q, &who, since)
+		return true
+	case ok:
+		refuse = "interaction_required"
+	default:
+		refuse = "login_required"
+	}
+	if none {
+		p.answer(w, r, q, url.Values{"error": {refuse}})
+	}
+	return none
+}
+
+// back sends the browser to the redirect URI with a code for who, signed in
+// there since, or with access_denied when who is nil.
+func (p *Provider) back(w http.ResponseWriter, r *http.Request, q url.Values, who *Identity, since time.Time) {
+	if who == nil {
+		p.answer(w, r, q, url.Values{"error": {"access_denied"}})
+		return
+	}
+	c := randHex()
+	p.mu.Lock()
+	p.codes[c] = &code{challenge: q.Get("code_challenge"), nonce: q.Get("nonce"), redirect: q.Get("redirect_uri"), who: *who, since: since}
+	p.mu.Unlock()
+	if p.Asterfield {
+		for _, k := range p.Mark(*who, since) {
+			http.SetCookie(w, k)
+		}
+	}
+	p.answer(w, r, q, url.Values{"code": {c}})
+}
+
+// answer sends the browser to the redirect URI with what the service is told.
+func (p *Provider) answer(w http.ResponseWriter, r *http.Request, q, what url.Values) {
 	to, err := url.Parse(q.Get("redirect_uri"))
 	if err != nil {
 		http.Error(w, "invalid_request", http.StatusBadRequest)
 		return
 	}
 	out := to.Query()
+	for k, v := range what {
+		out[k] = v
+	}
 	out.Set("state", q.Get("state"))
 	if p.Asterfield {
 		out.Set("iss", p.Issuer)
 	}
-	if who == nil {
-		out.Set("error", "access_denied")
-	} else {
-		c := randHex()
-		p.mu.Lock()
-		p.codes[c] = &code{challenge: q.Get("code_challenge"), nonce: q.Get("nonce"), redirect: q.Get("redirect_uri"), who: *who}
-		p.mu.Unlock()
-		out.Set("code", c)
-	}
 	to.RawQuery = out.Encode()
 	http.Redirect(w, r, to.String(), http.StatusFound)
+}
+
+func pageHead(name string) string {
+	return `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width">` +
+		`<title>` + name + ` (fake)</title><style>body{font:16px system-ui;max-width:420px;margin:40px auto;padding:0 16px}` +
+		`a{display:block;padding:12px 14px;margin:8px 0;border:1px solid #888;border-radius:10px;color:inherit;text-decoration:none}` +
+		`a.no{border-style:dashed}</style><h1>` + name + ` (fake)</h1>`
 }
 
 func (p *Provider) showPick(w http.ResponseWriter, q url.Values) {
@@ -393,10 +579,7 @@ func (p *Provider) showPick(w http.ResponseWriter, q url.Values) {
 		name = "Asterfield account"
 	}
 	var b strings.Builder
-	b.WriteString(`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width">` +
-		`<title>` + name + ` (fake)</title><style>body{font:16px system-ui;max-width:420px;margin:40px auto;padding:0 16px}` +
-		`a{display:block;padding:12px 14px;margin:8px 0;border:1px solid #888;border-radius:10px;color:inherit;text-decoration:none}` +
-		`a.no{border-style:dashed}</style><h1>` + name + ` sign-in (fake)</h1><p>Who signs in?</p>`)
+	b.WriteString(pageHead(name+" sign-in") + `<p>Who signs in?</p>`)
 	for i, who := range people {
 		fmt.Fprintf(&b, `<a href="%s/auth/pick?req=%s&who=%d">%s</a>`, html.EscapeString(p.Issuer), id, i, html.EscapeString(who.Label()))
 	}
@@ -422,11 +605,14 @@ func (p *Provider) servePick(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if n < 0 {
-		p.back(w, r, req.q, nil)
+		p.back(w, r, req.q, nil, time.Time{})
 		return
 	}
 	who := people[n]
-	p.back(w, r, req.q, &who)
+	p.mu.Lock()
+	delete(p.gone, who.Sub)
+	p.mu.Unlock()
+	p.back(w, r, req.q, &who, p.now())
 }
 
 func (p *Provider) serveToken(w http.ResponseWriter, r *http.Request) {
@@ -474,10 +660,7 @@ func (p *Provider) serveToken(w http.ResponseWriter, r *http.Request) {
 		refuse(http.StatusBadRequest, "invalid_grant")
 		return
 	}
-	now := time.Now()
-	if p.Now != nil {
-		now = p.Now()
-	}
+	now := p.now()
 	claims := map[string]any{
 		"iss": p.Issuer, "aud": p.ClientID, "iat": now.Unix(), "exp": now.Add(time.Hour).Unix(), "nonce": c.nonce,
 	}
@@ -485,6 +668,7 @@ func (p *Provider) serveToken(w http.ResponseWriter, r *http.Request) {
 		for k, v := range c.who.AsterfieldClaims() {
 			claims[k] = v
 		}
+		claims["auth_time"] = c.since.Unix()
 	} else if p.Telegram {
 		sub := c.who.Sub
 		if sub == "" {

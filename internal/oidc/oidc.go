@@ -168,8 +168,11 @@ type Token struct {
 	// when it says one.
 	Subject string
 	SID     string
-	// At is when it was made, by the provider's clock.
-	At time.Time
+	// At is when it was made, by the provider's clock, and Since when the
+	// person signed in there in this browser (auth_time), zero when it does
+	// not say.
+	At    time.Time
+	Since time.Time
 	// Raw is the token itself: it tells the provider whose sign-out it is.
 	Raw    string
 	claims json.RawMessage
@@ -217,12 +220,17 @@ func (p *Provider) Exchange(ctx context.Context, code, verifier, nonce string) (
 		return nil, fail(CodeToken, err)
 	}
 	var c struct {
-		SID string `json:"sid"`
+		SID      string `json:"sid"`
+		AuthTime int64  `json:"auth_time"`
 	}
 	if err := json.Unmarshal(claims, &c); err != nil {
-		return nil, fail(CodeToken, errors.New("unreadable sid"))
+		return nil, fail(CodeToken, errors.New("unreadable sid or auth_time"))
 	}
-	return &Token{Subject: idt.Subject, SID: c.SID, At: idt.IssuedAt, Raw: raw, claims: claims}, nil
+	out := &Token{Subject: idt.Subject, SID: c.SID, At: idt.IssuedAt, Raw: raw, claims: claims}
+	if c.AuthTime > 0 {
+		out.Since = time.Unix(c.AuthTime, 0)
+	}
+	return out, nil
 }
 
 // EndSessionURL is where the browser goes to sign out of the provider too
@@ -258,6 +266,26 @@ func (p *Provider) EndSessionURL(ctx context.Context, hint, back string) (string
 	q.Set("post_logout_redirect_uri", back)
 	to.RawQuery = q.Encode()
 	return to.String(), nil
+}
+
+// Ready reports whether a browser that did not ask for it can be sent to the
+// provider: /healthz under the issuer, which the Asterfield account has,
+// answers 200, and the addresses are known.
+func (p *Provider) Ready(ctx context.Context) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(p.cfg.Issuer, "/")+"/healthz", nil)
+	if err != nil {
+		return fail(CodeUnavailable, err)
+	}
+	resp, err := p.http.Do(req)
+	if err != nil {
+		return fail(CodeUnavailable, errors.New("no answer"))
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fail(CodeUnavailable, fmt.Errorf("the answer is %d", resp.StatusCode))
+	}
+	_, err = p.discover(ctx)
+	return err
 }
 
 // awayAfter is how long a person who signs out waits for the provider.
