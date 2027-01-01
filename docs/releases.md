@@ -235,23 +235,33 @@ without them until it is opened again.
 
 ### In order
 
-1. **The name.** In the Cloudflare Tunnel add the public hostname
-   `maply.asterfield.dev` to `http://maply-bot:8080`, which makes its DNS
-   record. Leave `maply.ws04.cc` as it is.
-   *Check:* `curl -sI https://maply.asterfield.dev/about` says 200.
-   *Back:* remove the hostname.
-2. **The zone.** `/robots.txt` of `ws04.cc` is Cloudflare's, maply has none.
-   Whoever wants it turns the managed robots.txt on for `asterfield.dev` too.
-   maply needs no cache rule: Cloudflare keeps `.jpg`, `.png`, `.js` and `.css`
-   by itself. A rule on `ws04.cc` that names maply has to be made again.
-   *Check:* the second
-   `curl -sI https://maply.asterfield.dev/vendor/maplibre-gl-5.6.0/maplibre-gl.css`
-   says `cf-cache-status: HIT`.
-3. **The account.** It runs at `https://account.asterfield.dev`, and its
+1. **The name** is in the Cloudflare Tunnel already: `maply.asterfield.dev`
+   leads to `http://maply-bot:8080`, and `maply.ws04.cc` stays as it is. Nobody
+   sees it yet: a temporary redirect rule in the zone `asterfield.dev` sends
+   `framy.asterfield.dev` and `maply.asterfield.dev` to their old names with a
+   302, until each has moved.
+   *Check:* `curl -sI https://maply.asterfield.dev/about` says 302 to
+   `maply.ws04.cc`.
+2. **The account.** It runs at `https://account.asterfield.dev`, and its
    `clients.json` has maply's new address three times: `url`, `redirect_uris`
    and `events_url`.
    *Check:* `curl -s https://account.asterfield.dev/.well-known/openid-configuration`
-   names that address as `issuer`.
+   names that address as `issuer`, and `https://account.asterfield.dev/healthz`
+   says 200: without it nobody is signed in by itself.
+3. **Out of the temporary rule**, before the deploy and never after it. In the
+   zone `asterfield.dev`, Rules, Redirect Rules, take `maply.asterfield.dev` out
+   of the 302 and leave framy in it. The new release sends a browser from the
+   old name to the new one, and with this rule on it would be sent back, round
+   and round. The release from before sends nobody, so until the deploy maply
+   just answers by both names; only a sign-in begun by the new one ends with
+   "expired".
+   *Check:* `curl -sI https://maply.asterfield.dev/about` says 200, and the
+   second `curl -sI https://maply.asterfield.dev/vendor/maplibre-gl-5.6.0/maplibre-gl.css`
+   says `cf-cache-status: HIT`. maply needs no cache rule: Cloudflare keeps
+   `.jpg`, `.png`, `.js` and `.css` by itself. A rule on `ws04.cc` that names
+   maply has to be made again here, and so has the managed robots.txt, if it is
+   wanted: maply has none of its own.
+   *Back:* put it into the rule again, as long as step 4 is not done.
 4. **The release.** In `/opt/stacks/maply/.env` set
    `APP_URL=https://maply.asterfield.dev/` and the `ASTERFIELD_…` lines
    ([`sign-in.md`](sign-in.md#6-the-asterfield-account)), then deploy. A line
@@ -260,8 +270,10 @@ without them until it is opened again.
    names the new address, and so does the Play button of a new `/start` in the
    DM. Sign in on the site.
    *Back:* turn the rule of step 5 off first, then put `APP_URL` back and
-   deploy. Without `ASTERFIELD_ISSUER` the old sign-ins work at the old address
-   only, where they are registered.
+   deploy. Leave maply out of the temporary rule of step 3: a browser that kept
+   a 301 of step 5 would go round in a circle with it. Without
+   `ASTERFIELD_ISSUER` the old sign-ins work at the old address only, where they
+   are registered.
 5. **The redirect**, right after the deploy: until it is on, a sign-in begun by
    the old name ends with "expired". In the zone `ws04.cc`, Rules, Redirect
    Rules, a custom filter expression:
