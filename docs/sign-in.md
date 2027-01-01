@@ -119,8 +119,9 @@ phone number.
 
 1. In the account's list of services, `clients.json`, maply has the redirect
    address `https://maply.ws04.cc/auth/asterfield/callback` and the events'
-   address `https://maply.ws04.cc/auth/asterfield/events`. Its secret is made
-   on the account's side.
+   address `https://maply.ws04.cc/auth/asterfield/events`. Its `url` is
+   `APP_URL`: after a sign-out the account sends nobody anywhere else. Its
+   secret is made on the account's side.
 2. Add to maply's `.env`:
 
    ```sh
@@ -151,9 +152,26 @@ opens with either Google then.
   the account with Telegram and connects Google there. `/api/account/ticket`
   and the old link buttons answer with the account's address, so a page opened
   before works, and a ticket or a sign-in under way comes to its end.
-- After a sign-out in maply the next sign-in asks who it is (`prompt=login`),
-  though the browser may be signed in to the account still: the next person
-  at a shared computer is not let in as the last one.
+- A Telegram or Google that was linked in maply and that the account does not
+  know has a row of its own on the accounts page, with "Unlink". The account
+  could not remove it, and it would stay a way in. What the account does know
+  is removed there: here the answer is `409 moved`.
+
+### Signing out
+
+- "Sign out" and "Sign out on every device" end maply's sessions, then send
+  the browser through the account's `/oauth/end_session` and back to maply.
+  The next person at a shared computer is not one press from the account.
+- When the account cannot be reached within three seconds, the person is out
+  of maply all the same, and a dialog says that the account is still open in
+  this browser, with a link to it.
+- The account knows whose browser it is by the ID token of the sign-in
+  (`id_token_hint`). maply does not store it: the browser keeps it in the
+  cookie `__Secure-maply_hint`, out of reach of scripts and sent to
+  `/auth/logout` alone. A session from before the account has none, and its
+  sign-out ends in maply.
+- After a sign-out the next sign-in asks who it is (`prompt=login`), in case
+  the browser never got to the account.
 
 ### Whose account it is
 
@@ -168,6 +186,37 @@ closed day is never rewritten. Two accounts that each have a Telegram are
 never joined. The main Telegram's is opened, the other stays as it is, and
 making that Telegram the main one in the account opens it.
 
+A way in that was removed opens nothing. A Telegram or a Google is one
+person's at a time:
+
+- Whoever brings it has it. The `sub` that had it before loses it at once,
+  also when its event is late or never comes.
+- A `sub` stays in an account only while one of the account's ways in is its
+  own. Otherwise it is let go of and its sessions end.
+- The Googles of a person are ways into their own account and into nobody
+  else's.
+- An account whose last way in was removed stays and waits for its `sub`.
+
+### When maply is disconnected or the Asterfield account deleted
+
+Both end every session of the person and make maply forget the `sub`. A
+person who connects again is another `sub`, so what is theirs has to be found
+by a Telegram or a Google:
+
+- The Googles go when the maply account has a Telegram. It opens by the
+  Telegram then, and a Google that somebody else has or gets later opens
+  nothing.
+- When a Google is the only way in, that one stays, or the person would lose
+  the game for good. It also means that whoever has this Google later is let
+  in to it. Who wants nothing left deletes the maply account.
+- The Telegram stays. It is the player of the bot: whoever has that Telegram
+  plays as that player in every chat already, so taking it off the site's
+  account would protect nothing and lose the site's games.
+
+Until the event comes, maply does not know that somebody has left. A person
+who is back under the new `sub` before that plays on in a new account, and
+gets the old one with the event.
+
 ### Events
 
 The account posts a signed token to `/auth/asterfield/events` when something
@@ -176,14 +225,34 @@ or 204. Each is done once, by its `jti`, which is kept for eight days.
 
 | Event | What maply does |
 |:--|:--|
-| signed out everywhere there | ends the sessions that came of that account; those of a Telegram or Google sign-in from before stay |
-| another set of Telegrams, or another main one | the account follows: what was removed there is unlinked here as on the site, and with another main Telegram the person plays as that one |
-| two Asterfield accounts became one | their two accounts here become one by the rules above, and the browsers of both stay signed in |
-| the Asterfield account is deleted | forgets the `sub` and ends its sessions. The maply account stays until the person deletes it |
+| signed out (`backchannel-logout`) | ends every session of the person that began not later than `toe`, those of a Telegram or Google sign-in from before too |
+| the same with a `sid` | ends the sessions that came of that one browser's session in the account |
+| the same with `"disconnected": true` | maply was disconnected, as above |
+| another set of Telegrams, or another main one (`identities-changed`) | the account follows: what was removed there is unlinked here as on the site, and with another main Telegram the person plays as that one |
+| two Asterfield accounts became one (`account-merged`) | their two accounts here become one by the rules above, and the browsers of both stay signed in |
+| the Asterfield account is deleted (`account-deleted`) | as above. The maply account stays until the person deletes it |
+
+`toe` is when it happened. maply keeps the last one of each person for an hour
+and opens no session with an ID token from before it: a sign-in that a
+sign-out overtook comes back with "expired". An event older than one already
+done closes nothing. A session that began after `toe` stays.
 
 A token that is not the account's, not for maply, older than five minutes or
-not an event gets 400. 503 means "later": the account's keys could not be
-read, the database is away, or `ASTERFIELD_ISSUER` is not set.
+not an event gets 400. An event with a good signature that maply does not know
+gets 204, and nothing happens. 503 means "later": the account's keys could not
+be read, the database is away, or `ASTERFIELD_ISSUER` is not set. So with the
+setting away for longer than seven days, what happened meanwhile is lost: who
+signed out everywhere then is still signed in here.
+
+Only tokens that are refused count against the limit, 60 a minute for one
+network. Nobody's good events wait because of somebody else's.
+
+### Limits on a sign-in
+
+A sign-in that was begun comes back once, whatever it comes back with. All
+browsers together trade 300 codes a minute, and one network may have five
+refused a minute: the account counts maply as one client, so a loop of made-up
+codes through maply would close the sign-in for everybody.
 
 ### When the account's server is down
 
@@ -191,12 +260,26 @@ Nobody signs in anew: the button comes back with "Sign-in is unavailable right
 now". Everybody signed in plays on, as maply asks the account nothing between
 sign-ins. Events wait on the account's side.
 
+### When the account's signing key was stolen
+
+Whoever has it can sign in as anybody. When the account has its new key, stop
+maply, end every session that came through the account, and start maply again:
+
+```sql
+DELETE FROM maply.session WHERE via = 'asterfield';
+```
+
+A running maply still takes the key it has read, and remembers a session for
+half a minute.
+
 ### Check it
 
 1. Sign in on the site. An account from before opens with its days and name.
-2. In the account, sign out everywhere: the site shows "Sign in" after a
-   reload.
-3. In the Mini App, open Accounts: the button opens the account in the
+2. Sign out on the site, then open the account: it asks to sign in too.
+3. Sign in again, and sign out everywhere in the account: the site shows "Sign
+   in" after a reload.
+4. Remove a Google in the account. It opens nothing of yours in maply.
+5. In the Mini App, open Accounts: the button opens the account in the
    phone's browser.
 
 On a computer, `docs/dev-stand.md` has the whole of it with made-up people.

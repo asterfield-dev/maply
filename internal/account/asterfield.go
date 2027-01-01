@@ -181,7 +181,7 @@ func (s *Service) signedOut(w http.ResponseWriter, r *http.Request) {
 	if s.cfg.Asterfield != nil && (err == nil || s.viewerOf(r).Via == db.ViaAsterfield) {
 		out.Open = s.accountPage()
 		if err == nil {
-			to, err := s.cfg.Asterfield.EndSessionURL(r.Context(), hint.Value, s.cfg.AppURL)
+			to, err := s.cfg.Asterfield.EndSessionURL(r.Context(), hint.Value, strings.TrimRight(s.cfg.AppURL, "/"))
 			if err == nil {
 				out.To, out.Open = to, ""
 			} else {

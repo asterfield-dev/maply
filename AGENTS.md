@@ -343,8 +343,17 @@ the diff looks like.
   (`/auth/asterfield/events`) are signed tokens for maply alone, each `jti`
   done once; what cannot be checked or done now is answered 503, never 2xx,
   or it is lost. maply asks it nothing between sign-ins, so a signed-in
-  person plays on while it is away. A session keeps the `sub` it came of,
-  and its sign-out ends those sessions only.
+  person plays on while it is away. Only refused events count against the
+  limit. A sign-out without `sid` ends every session of the person begun not
+  later than `toe`, native ones too, and no ID token from before it opens one;
+  with a `sid`, the sessions of that browser. maply's own sign-out goes on to
+  the account's `/oauth/end_session`; the ID token for it stays in the
+  browser's cookie and never comes to the database or the log.
+- A Telegram or Google of the Asterfield account opens the maply account of
+  one `sub` at a time, whoever brought it last, and a `sub` stays in an
+  account only by a way in of its own. Every change of a link, an account's
+  sign-ins or sessions by `sub` takes `lockAsterfield` first
+  (`internal/db/asterfield.go`). `TestARemovedWayInOpensNothing` has the cases.
 - A Telegram sign-in records the person with `core.touch_person`, never
   `core.touch`. There are no `/start link_…` links: the Mini App links Google
   with a five-minute ticket that the phone's browser confirms by name first.
