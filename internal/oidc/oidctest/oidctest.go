@@ -36,7 +36,8 @@ import (
 // Identity is who signs in. Telegram's tokens carry ID, Name and Username,
 // with an opaque Sub that is never the account; Google's carry Sub alone.
 // The Asterfield account's carry Sub, the number for maply, with ID as the
-// main Telegram, OtherIDs as the rest and Googles.
+// main Telegram, OtherIDs as the rest and Googles, and SID, the browser's
+// session there.
 type Identity struct {
 	ID       int64
 	Name     string
@@ -44,12 +45,16 @@ type Identity struct {
 	Sub      string
 	OtherIDs []int64
 	Googles  []string
+	SID      string
 }
 
 // AsterfieldClaims are the claims the Asterfield account gives maply about
 // the identity (docs/design.md of the account repository).
 func (id Identity) AsterfieldClaims() map[string]any {
 	out := map[string]any{"sub": id.Sub}
+	if id.SID != "" {
+		out["sid"] = id.SID
+	}
 	if id.ID != 0 {
 		out["telegram_id"], out["telegram_ids"] = id.ID, append([]int64{id.ID}, id.OtherIDs...)
 		if id.Name != "" {
@@ -82,7 +87,8 @@ func (p *Provider) eventClaims(sub, jti string, events map[string]any, edit func
 	if p.Now != nil {
 		now = p.Now()
 	}
-	c := map[string]any{"iss": p.Issuer, "aud": p.ClientID, "sub": sub, "jti": jti, "iat": now.Unix(), "exp": now.Add(2 * time.Minute).Unix(), "events": events}
+	c := map[string]any{"iss": p.Issuer, "aud": p.ClientID, "sub": sub, "jti": jti,
+		"iat": now.Unix(), "toe": now.Unix(), "exp": now.Add(2 * time.Minute).Unix(), "events": events}
 	if edit != nil {
 		edit(c)
 	}
@@ -137,6 +143,7 @@ type Provider struct {
 	sign     func(map[string]any) string
 	tokens   int
 	lastAuth url.Values
+	lastOut  url.Values
 }
 
 // New is a provider at issuer, which has to be where its handler is served:
@@ -212,6 +219,13 @@ func (p *Provider) LastAuthRequest() url.Values {
 	return p.lastAuth
 }
 
+// LastSignOut is the query of the last sign-out sent here, nil without one.
+func (p *Provider) LastSignOut() url.Values {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.lastOut
+}
+
 func (p *Provider) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	prefix := ""
 	if u, err := url.Parse(p.Issuer); err == nil {
@@ -229,6 +243,8 @@ func (p *Provider) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		p.serveKeys(w)
 	case r.Method == http.MethodGet && path == "/auth":
 		p.serveAuthorize(w, r)
+	case r.Method == http.MethodGet && path == "/end_session" && p.Asterfield:
+		p.serveEndSession(w, r)
 	case r.Method == http.MethodGet && path == "/auth/pick":
 		p.servePick(w, r)
 	case r.Method == http.MethodPost && path == "/token":
@@ -247,7 +263,7 @@ func (p *Provider) serveDiscovery(w http.ResponseWriter) {
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(map[string]any{
+	doc := map[string]any{
 		"issuer":                   p.Issuer,
 		"authorization_endpoint":   p.Issuer + "/auth",
 		"token_endpoint":           p.Issuer + "/token",
@@ -260,7 +276,26 @@ func (p *Provider) serveDiscovery(w http.ResponseWriter) {
 		"token_endpoint_auth_methods_supported": []string{"client_secret_basic", "client_secret_post"},
 		"code_challenge_methods_supported":      []string{"S256", "plain"},
 		"scopes_supported":                      []string{"openid", "profile"},
-	})
+	}
+	if p.Asterfield {
+		doc["end_session_endpoint"] = p.Issuer + "/end_session"
+	}
+	_ = json.NewEncoder(w).Encode(doc)
+}
+
+// serveEndSession signs the browser out of the provider, which here is
+// nothing, and sends it back to the service, as the Asterfield account does
+// with a hint that is good.
+func (p *Provider) serveEndSession(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	p.mu.Lock()
+	p.lastOut = q
+	p.mu.Unlock()
+	to := q.Get("post_logout_redirect_uri")
+	if q.Get("id_token_hint") == "" || to == "" {
+		to = p.Issuer + "/account"
+	}
+	http.Redirect(w, r, to, http.StatusFound)
 }
 
 func (p *Provider) serveKeys(w http.ResponseWriter) {

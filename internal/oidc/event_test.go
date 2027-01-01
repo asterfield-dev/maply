@@ -4,6 +4,7 @@ package oidc_test
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -25,7 +26,22 @@ func TestVerifyEvent(t *testing.T) {
 		t.Fatalf("one of several audiences = %v", err)
 	}
 
+	// When it happened, of which browser, and for how long a name is good.
 	now := time.Now()
+	for name, c := range map[string]struct {
+		edit func(map[string]any)
+		at   time.Time
+	}{
+		"days ago":          {func(c map[string]any) { c["toe"] = now.Add(-72 * time.Hour).Unix() }, now.Add(-72 * time.Hour)},
+		"it does not say":   {func(c map[string]any) { delete(c, "toe") }, now},
+		"after it was told": {func(c map[string]any) { c["toe"] = now.Add(72 * time.Hour).Unix() }, now},
+	} {
+		ev, err := p.VerifyEvent(ctx, fake.EventToken("s-1", "j-1", one, func(m map[string]any) { m["iat"], m["sid"] = now.Unix(), "b-1"; c.edit(m) }))
+		if err != nil || ev.At.Unix() != c.at.Unix() || ev.SID != "b-1" {
+			t.Errorf("%s = %+v, %v; want %s", name, ev, err, c.at)
+		}
+	}
+
 	set := func(k string, v any) func(map[string]any) { return func(c map[string]any) { c[k] = v } }
 	drop := func(k string) func(map[string]any) { return func(c map[string]any) { delete(c, k) } }
 	for name, c := range map[string]struct {
@@ -42,6 +58,7 @@ func TestVerifyEvent(t *testing.T) {
 		"old":        {func(c map[string]any) { c["iat"], c["exp"] = now.Add(-time.Hour).Unix(), now.Add(time.Hour).Unix() }, oidc.CodeEvent},
 		"no jti":     {drop("jti"), oidc.CodeEvent},
 		"no sub":     {drop("sub"), oidc.CodeEvent},
+		"a long sid": {set("sid", strings.Repeat("s", 256)), oidc.CodeEvent},
 		"a nonce":    {set("nonce", "n"), oidc.CodeEvent},
 		"no events":  {drop("events"), oidc.CodeEvent},
 		"two events": {set("events", map[string]any{signOut: json.RawMessage(`{}`), "other": json.RawMessage(`{}`)}), oidc.CodeEvent},

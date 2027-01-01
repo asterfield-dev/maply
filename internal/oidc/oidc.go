@@ -18,6 +18,8 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
+	"strings"
 	"sync"
 	"time"
 
@@ -57,6 +59,9 @@ type Provider struct {
 type discovered struct {
 	oauth    *oauth2.Config
 	verifier *gooidc.IDTokenVerifier
+	// endSession is where a browser signs out of the provider, empty for one
+	// that has no such address.
+	endSession string
 }
 
 // New builds the client. It makes no network call.
@@ -116,7 +121,14 @@ func (p *Provider) discover(ctx context.Context) (*discovered, error) {
 	// Said outright: auto-detection would try the body first and, on a
 	// refusal, the header, which is a second request carrying the secret.
 	ep.AuthStyle = oauth2.AuthStyleInHeader
+	var more struct {
+		EndSession string `json:"end_session_endpoint"`
+	}
+	if err := prov.Claims(&more); err != nil {
+		return nil, fail(CodeUnavailable, fmt.Errorf("discover: %w", err))
+	}
 	p.disc = &discovered{
+		endSession: more.EndSession,
 		oauth: &oauth2.Config{
 			ClientID: p.cfg.ClientID, ClientSecret: p.cfg.ClientSecret,
 			Endpoint: ep, RedirectURL: p.cfg.RedirectURL, Scopes: p.cfg.Scopes,
@@ -152,9 +164,15 @@ func (p *Provider) AuthURL(ctx context.Context, state, nonce, verifier string) (
 
 // Token is a verified id_token.
 type Token struct {
-	// Subject is the `sub` claim.
+	// Subject is the `sub` claim, SID the browser's session at the provider
+	// when it says one.
 	Subject string
-	claims  json.RawMessage
+	SID     string
+	// At is when it was made, by the provider's clock.
+	At time.Time
+	// Raw is the token itself: it tells the provider whose sign-out it is.
+	Raw    string
+	claims json.RawMessage
 }
 
 // Claims decodes the id_token's claims into v.
@@ -198,5 +216,49 @@ func (p *Provider) Exchange(ctx context.Context, code, verifier, nonce string) (
 	if err := idt.Claims(&claims); err != nil {
 		return nil, fail(CodeToken, err)
 	}
-	return &Token{Subject: idt.Subject, claims: claims}, nil
+	var c struct {
+		SID string `json:"sid"`
+	}
+	if err := json.Unmarshal(claims, &c); err != nil {
+		return nil, fail(CodeToken, errors.New("unreadable sid"))
+	}
+	return &Token{Subject: idt.Subject, SID: c.SID, At: idt.IssuedAt, Raw: raw, claims: claims}, nil
 }
+
+// EndSessionURL is where the browser goes to sign out of the provider too
+// (OpenID Connect RP-Initiated Logout): hint is the ID token its session began
+// with, and back where the provider sends it then. The provider is asked
+// first whether it is there, for a browser sent to one that is away would see
+// an error of its own and nothing else.
+func (p *Provider) EndSessionURL(ctx context.Context, hint, back string) (string, error) {
+	d, err := p.discover(ctx)
+	if err != nil {
+		return "", err
+	}
+	to, err := url.Parse(d.endSession)
+	if err != nil || d.endSession == "" {
+		return "", fail(CodeUnavailable, errors.New("no address to sign out at"))
+	}
+	ctx, cancel := context.WithTimeout(ctx, awayAfter)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(p.cfg.Issuer, "/")+"/.well-known/openid-configuration", nil)
+	if err != nil {
+		return "", fail(CodeUnavailable, err)
+	}
+	resp, err := p.http.Do(req)
+	if err != nil {
+		return "", fail(CodeUnavailable, errors.New("no answer"))
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", fail(CodeUnavailable, fmt.Errorf("the answer is %d", resp.StatusCode))
+	}
+	q := to.Query()
+	q.Set("id_token_hint", hint)
+	q.Set("post_logout_redirect_uri", back)
+	to.RawQuery = q.Encode()
+	return to.String(), nil
+}
+
+// awayAfter is how long a person who signs out waits for the provider.
+const awayAfter = 3 * time.Second

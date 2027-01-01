@@ -208,3 +208,31 @@ func TestGoogleIssuerWithoutScheme(t *testing.T) {
 		t.Fatal("another issuer verified")
 	}
 }
+
+func TestEndSessionURL(t *testing.T) {
+	ctx := context.Background()
+	_, google := provider(t, false)
+	if to, err := google.EndSessionURL(ctx, "hint", "https://maply.test"); code2(err) != oidc.CodeUnavailable || to != "" {
+		t.Fatalf("a provider without such an address = %q, %v", to, err)
+	}
+	fake := oidctest.Start(t, clientID, secret, false)
+	fake.Asterfield = true
+	p := oidc.New(oidc.Config{Issuer: fake.Issuer, ClientID: clientID, ClientSecret: secret, RedirectURL: redirect, Scopes: []string{"openid"}})
+	fake.SignInAs(oidctest.Identity{Sub: "s-1", SID: "b-1"})
+	v := oidc.NewVerifier()
+	code, _ := signIn(t, p, "s", "n", v)
+	tok, err := p.Exchange(ctx, code, v, "n")
+	if err != nil || tok.SID != "b-1" || time.Since(tok.At) > time.Minute || strings.Count(tok.Raw, ".") != 2 {
+		t.Fatalf("token = %+v, %v", tok, err)
+	}
+	to, err := p.EndSessionURL(ctx, tok.Raw, "https://maply.test")
+	u, _ := url.Parse(to)
+	if err != nil || !strings.HasPrefix(to, fake.Issuer+"/end_session?") || u.Query().Get("id_token_hint") != tok.Raw || u.Query().Get("post_logout_redirect_uri") != "https://maply.test" {
+		t.Fatalf("= %q, %v", to, err)
+	}
+	// It is asked every time: what was read at the start says nothing of now.
+	fake.Down(true)
+	if to, err := p.EndSessionURL(ctx, tok.Raw, "https://maply.test"); code2(err) != oidc.CodeUnavailable || to != "" {
+		t.Fatalf("with the provider away = %q, %v", to, err)
+	}
+}

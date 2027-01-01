@@ -17,8 +17,13 @@ import (
 type Event struct {
 	// Subject is whom it is about.
 	Subject string
+	// SID is the one session of theirs it is about, empty when it says none.
+	SID string
 	// ID is the token's jti, the same when the event is sent again.
 	ID string
+	// At is when it happened (`toe`, RFC 8417), which may be days before the
+	// token was made. A token that does not say is of when it was made.
+	At time.Time
 	// Type is the one key of `events`, and Body what stands under it.
 	Type string
 	Body json.RawMessage
@@ -61,6 +66,8 @@ func (p *Provider) VerifyEvent(ctx context.Context, raw string) (*Event, error) 
 	}
 	var c struct {
 		ID     string                     `json:"jti"`
+		SID    string                     `json:"sid"`
+		At     int64                      `json:"toe"`
 		Nonce  json.RawMessage            `json:"nonce"`
 		Events map[string]json.RawMessage `json:"events"`
 	}
@@ -75,12 +82,18 @@ func (p *Provider) VerifyEvent(ctx context.Context, raw string) (*Event, error) 
 		return nil, fail(CodeEvent, errors.New("no usable jti"))
 	case tok.Subject == "" || len(tok.Subject) > 255:
 		return nil, fail(CodeEvent, errors.New("no usable sub"))
+	case len(c.SID) > 255:
+		return nil, fail(CodeEvent, errors.New("no usable sid"))
 	case tok.IssuedAt.After(now.Add(eventSkew)) || tok.IssuedAt.Before(now.Add(-eventAge)):
 		return nil, fail(CodeEvent, errors.New("not issued now"))
 	case len(c.Events) != 1:
 		return nil, fail(CodeEvent, fmt.Errorf("%d events in one token", len(c.Events)))
 	}
-	ev := &Event{Subject: tok.Subject, ID: c.ID}
+	ev := &Event{Subject: tok.Subject, SID: c.SID, ID: c.ID, At: tok.IssuedAt}
+	// Nothing happens after it was told.
+	if at := time.Unix(c.At, 0); c.At > 0 && at.Before(ev.At) {
+		ev.At = at
+	}
 	for k, v := range c.Events {
 		ev.Type, ev.Body = k, v
 	}
