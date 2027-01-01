@@ -11,6 +11,8 @@ See [`docs/versioning.md`](docs/versioning.md) for what the numbers mean and
 
 ## Unreleased
 
+## v0.2.0-rc.1 - 2027-01-01
+
 ### Added
 
 - The foot of the menu and `/about` say in one line that maply is part of
@@ -68,6 +70,8 @@ See [`docs/versioning.md`](docs/versioning.md) for what the numbers mean and
   through the whole service.
 - A long name on the accounts page is cut on a narrow phone and no longer
   pushes its button off the screen.
+- Go 1.27.5 and go-jose 4.1.9, which close nine known holes in what maply is
+  built from.
 
 ## v0.1.0 - 2026-11-25
 
