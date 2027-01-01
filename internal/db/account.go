@@ -808,8 +808,8 @@ func (s *Store) DeleteSessions(ctx context.Context, accountID, via string) (int6
 }
 
 // DeleteExpired removes the sessions and tickets that expired before, the ids
-// of Asterfield's events too old to come again, and its sign-outs no sign-in
-// can be on its way from before.
+// of Asterfield's events too old to come again, and its sign-outs nothing from
+// before can come after (outMemory).
 func (s *Store) DeleteExpired(ctx context.Context, before time.Time) error {
 	if _, err := s.pool.Exec(ctx, `DELETE FROM session WHERE expires_at < $1`, before); err != nil {
 		return fmt.Errorf("sweep sessions: %w", err)
@@ -820,7 +820,9 @@ func (s *Store) DeleteExpired(ctx context.Context, before time.Time) error {
 	if _, err := s.pool.Exec(ctx, `DELETE FROM asterfield_event WHERE received_at < $1`, before.Add(-eventMemory)); err != nil {
 		return fmt.Errorf("sweep events: %w", err)
 	}
-	if _, err := s.pool.Exec(ctx, `DELETE FROM asterfield_out WHERE received_at < $1`, time.Now().Add(-outMemory)); err != nil {
+	now := time.Now()
+	if _, err := s.pool.Exec(ctx, `DELETE FROM asterfield_out o WHERE received_at < $1
+		AND (sid <> '' OR received_at < $2 OR NOT EXISTS (SELECT 1 FROM asterfield_link l WHERE l.sub = o.sub))`, now.Add(-outMemory), now.Add(-eventMemory)); err != nil {
 		return fmt.Errorf("sweep sign-outs: %w", err)
 	}
 	return nil

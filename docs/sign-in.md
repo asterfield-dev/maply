@@ -229,13 +229,16 @@ or 204. Each is done once, by its `jti`, which is kept for eight days.
 | the same with a `sid` | ends the sessions that came of that one browser's session in the account |
 | the same with `"disconnected": true` | maply was disconnected, as above |
 | another set of Telegrams, or another main one (`identities-changed`) | the account follows: what was removed there is unlinked here as on the site, and with another main Telegram the person plays as that one |
-| two Asterfield accounts became one (`account-merged`) | their two accounts here become one by the rules above, and the browsers of both stay signed in |
+| two Asterfield accounts became one (`account-merged`) | their two accounts here become one by the rules above. The account signs the person out of both: the browsers of the other one end with this event, those of the one that stays with the sign-out beside it, whichever comes first |
 | the Asterfield account is deleted (`account-deleted`) | as above. The maply account stays until the person deletes it |
 
 `toe` is when it happened. maply keeps the last one of each person for an hour
 and opens no session with an ID token from before it: a sign-in that a
-sign-out overtook comes back with "expired". An event older than one already
-done closes nothing. A session that began after `toe` stays.
+sign-out overtook comes back with "expired". Of somebody in maply it is kept
+for eight days: an account that joins theirs in that time brings no browser
+from before it. An event older than one already done closes nothing. A session
+that began after `toe` stays. `"own": true` beside a `sid` says that the person
+signed out in that browser themselves, and is the same for maply.
 
 A token that is not the account's, not for maply, older than five minutes or
 not an event gets 400. An event with a good signature that maply does not know

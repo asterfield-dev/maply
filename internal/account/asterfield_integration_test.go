@@ -404,14 +404,14 @@ func TestAsterfieldEvents(t *testing.T) {
 		t.Fatalf("after the change the viewer = %v", seen)
 	}
 
-	// Two people of Asterfield are one: the browser of the former stays.
+	// Two people of Asterfield are one: the browser of the former is out.
 	s.move(time.Minute)
 	s.asterfield.SignInAs(oidctest.Identity{Sub: "ast-second", Googles: []string{"g-second"}})
 	second := in()
 	if status := s.tell("ast-anya", "e-merge", account.EventMerged, map[string]any{"from": "ast-second"}); status != http.StatusNoContent {
 		t.Fatalf("merged = %d", status)
 	}
-	if second.seen()["account"] == "" || second.seen()["account"] != b.seen()["account"] {
+	if second.me() != nil || b.me() == nil {
 		t.Fatalf("after the merge: %v and %v", second.seen(), b.seen())
 	}
 

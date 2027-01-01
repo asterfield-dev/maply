@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -484,15 +485,19 @@ func TestAsterfieldSignOut(t *testing.T) {
 	if _, _, err := s.SignInAsterfield(ctx, AsterfieldSignIn{AsterfieldPerson: AsterfieldPerson{Sub: "s-new", GoogleSubs: []string{"g-new"}}, At: at}, "", closedRules); !errors.Is(err, ErrSignedOut) {
 		t.Fatalf("a first sign-in from before the sign-out = %v", err)
 	}
-	// What is kept of it goes when no sign-in can be on its way any more.
-	for _, want := range []int{3, 0} {
+	// What is kept of it goes when no sign-in can be on its way any more, and
+	// the last one of everything of somebody in maply when no event can.
+	for _, x := range []struct {
+		age  string
+		want int
+	}{{"0", 4}, {"2 hours", 1}, {"9 days", 0}} {
+		exec(t, s, `UPDATE maply.asterfield_out SET received_at = now() - $1::text::interval`, x.age)
 		if err := s.DeleteExpired(ctx, time.Now().Add(-24*time.Hour)); err != nil {
 			t.Fatal(err)
 		}
-		if n := countOf(t, s, `SELECT count(*) FROM maply.asterfield_out`); want == 0 && n != 0 || want != 0 && n < want {
-			t.Fatalf("%d sign-outs are kept, want %d", n, want)
+		if n := countOf(t, s, `SELECT count(*) FROM maply.asterfield_out`); n != x.want {
+			t.Fatalf("%d sign-outs are kept after %s, want %d", n, x.age, x.want)
 		}
-		exec(t, s, `UPDATE maply.asterfield_out SET received_at = now() - interval '2 hours'`)
 	}
 	if got, ok, _ := s.AccountByID(ctx, a.ID); !ok || got.TelegramUserID != 1 || got.GoogleSub != "g" {
 		t.Fatalf("a sign-out changed the account: %+v", got)
@@ -659,8 +664,8 @@ func TestAsterfieldAccountsMerged(t *testing.T) {
 
 			now, _ := enter(t, s, AsterfieldPerson{Sub: "stays", TelegramIDs: append(slices.Clone(c.stays.TelegramIDs), c.goes.TelegramIDs...),
 				GoogleSubs: append(slices.Clone(c.stays.GoogleSubs), c.goes.GoogleSubs...)}, "", closedRules)
-			if sees(t, s, 1) != now.ID || sees(t, s, 2) != now.ID {
-				t.Fatalf("the browsers see %q and %q, want %q", sees(t, s, 1), sees(t, s, 2), now.ID)
+			if sees(t, s, 1) != now.ID || sees(t, s, 2) != "" {
+				t.Fatalf("the browsers see %q and %q, want %q and nothing", sees(t, s, 1), sees(t, s, 2), now.ID)
 			}
 			if all, stays := countOf(t, s, `SELECT count(*) FROM maply.asterfield_link`), countOf(t, s, `SELECT count(*) FROM maply.asterfield_link WHERE sub = 'stays'`); all != 1 || stays != 1 {
 				t.Fatalf("%d subs, %d of them the one that stays", all, stays)
@@ -673,11 +678,6 @@ func TestAsterfieldAccountsMerged(t *testing.T) {
 			case !c.apart && (countOf(t, s, `SELECT count(*) FROM maply.account`) != 1 || len(players) != 2):
 				t.Fatalf("not one account: %+v, players %v", now, players)
 			}
-			// A sign-out of the one that stays reaches both browsers.
-			told(t, s, AsterfieldEvent{Kind: AsterfieldSignOut, Person: AsterfieldPerson{Sub: "stays"}}, closedRules)
-			if sees(t, s, 1) != "" || sees(t, s, 2) != "" {
-				t.Fatal("a browser of the merged account outlived the sign-out")
-			}
 		})
 	}
 	t.Run("only the one that goes was here", func(t *testing.T) {
@@ -685,7 +685,7 @@ func TestAsterfieldAccountsMerged(t *testing.T) {
 		b, _ := enter(t, s, AsterfieldPerson{Sub: "goes", GoogleSubs: []string{"g"}}, "", closedRules)
 		browserOf(t, s, 2, b.ID, ViaAsterfield, "goes")
 		told(t, s, merged, closedRules)
-		if acc, _ := enter(t, s, AsterfieldPerson{Sub: "stays", GoogleSubs: []string{"g"}}, "", closedRules); acc.ID != b.ID || sees(t, s, 2) != b.ID {
+		if acc, _ := enter(t, s, AsterfieldPerson{Sub: "stays", GoogleSubs: []string{"g"}}, "", closedRules); acc.ID != b.ID || sees(t, s, 2) != "" {
 			t.Fatalf("= %+v", acc)
 		}
 	})
@@ -694,6 +694,104 @@ func TestAsterfieldAccountsMerged(t *testing.T) {
 		told(t, s, merged, closedRules)
 		if n := countOf(t, s, `SELECT count(*) FROM maply.asterfield_link`); n != 0 {
 			t.Fatalf("%d subs", n)
+		}
+	})
+}
+
+// Joining two Asterfield accounts signs the person out of both, and maply
+// hears of it in any order: nobody who was in the other account is in the
+// joined one.
+func TestAMergeSignsOutInAnyOrder(t *testing.T) {
+	ctx := context.Background()
+	for _, c := range []struct {
+		name        string
+		stays, goes AsterfieldPerson
+	}{
+		{"Google into Telegram", AsterfieldPerson{TelegramIDs: []int64{1}}, AsterfieldPerson{GoogleSubs: []string{"g"}}},
+		{"Telegram into Google", AsterfieldPerson{GoogleSubs: []string{"g"}}, AsterfieldPerson{TelegramIDs: []int64{1}}},
+		{"Telegram into Telegram", AsterfieldPerson{TelegramIDs: []int64{1}}, AsterfieldPerson{TelegramIDs: []int64{2}}},
+	} {
+		now := AsterfieldPerson{Sub: "stays", TelegramIDs: append(slices.Clone(c.stays.TelegramIDs), c.goes.TelegramIDs...),
+			GoogleSubs: append([]string{}, append(slices.Clone(c.stays.GoogleSubs), c.goes.GoogleSubs...)...)}
+		events := map[string]AsterfieldEvent{
+			"merged":     {Kind: AsterfieldMerged, Person: AsterfieldPerson{Sub: "stays"}, From: "goes"},
+			"logout":     {Kind: AsterfieldSignOut, Person: AsterfieldPerson{Sub: "stays"}},
+			"identities": {Kind: AsterfieldIdentities, Person: now},
+		}
+		for _, order := range [][]string{
+			{"merged", "logout", "identities"}, {"merged", "identities", "logout"}, {"logout", "merged", "identities"},
+			{"logout", "identities", "merged"}, {"identities", "merged", "logout"}, {"identities", "logout", "merged"},
+		} {
+			t.Run(c.name+": "+strings.Join(order, ", "), func(t *testing.T) {
+				s := testStore(t)
+				threePeople(t, s)
+				c.stays.Sub, c.goes.Sub = "stays", "goes"
+				a, _ := enter(t, s, c.stays, "", closedRules)
+				b, _ := enter(t, s, c.goes, "", closedRules)
+				browserOf(t, s, 1, a.ID, ViaAsterfield, "stays")
+				browserOf(t, s, 2, b.ID, ViaAsterfield, "goes")
+				// From before the Asterfield account.
+				browserOf(t, s, 3, a.ID, KindTelegram, "")
+				browserOf(t, s, 4, b.ID, KindTelegram, "")
+				for _, e := range order {
+					told(t, s, events[e], closedRules)
+					// The word of the last sign-out is not kept for as long as
+					// an event may take.
+					exec(t, s, `DELETE FROM maply.asterfield_out`)
+					if e == "merged" && (sees(t, s, 2) != "" || sees(t, s, 4) != "") {
+						t.Error("the merge left a browser of the other account in")
+					}
+				}
+				for n := range byte(4) {
+					if in := sees(t, s, n+1); in != "" {
+						t.Errorf("browser %d is in %q after it all", n+1, in)
+					}
+				}
+				// The one that asked signs in anew, and it is one person.
+				acc, _ := enter(t, s, now, "", closedRules)
+				if err := s.CreateSession(ctx, Session{Hash: [32]byte{5}, AccountID: acc.ID, Via: ViaAsterfield, AsterfieldSub: "stays", Created: at.Add(time.Hour), Expires: time.Now().Add(time.Hour)}); err != nil || sees(t, s, 5) != acc.ID {
+					t.Errorf("signed in anew = %v, at %q", err, sees(t, s, 5))
+				}
+				// maply is told of the number that is gone too, maybe last.
+				told(t, s, AsterfieldEvent{Kind: AsterfieldSignOut, Person: AsterfieldPerson{Sub: "goes"}}, closedRules)
+				if sees(t, s, 5) != acc.ID {
+					t.Error("the sign-out of before ended what came after it")
+				}
+			})
+		}
+	}
+	// The other Asterfield account never was in maply, but its Google is from
+	// before, with a browser.
+	for _, order := range [][]string{{"logout", "identities"}, {"identities", "logout"}} {
+		t.Run("a Google from before: "+strings.Join(order, ", "), func(t *testing.T) {
+			s := testStore(t)
+			threePeople(t, s)
+			a, _ := enter(t, s, AsterfieldPerson{Sub: "stays", TelegramIDs: []int64{1}}, "", closedRules)
+			b := own(t, s, 0, googleID("g"))
+			browserOf(t, s, 4, b.ID, KindGoogle, "")
+			for _, e := range order {
+				told(t, s, map[string]AsterfieldEvent{
+					"logout":     {Kind: AsterfieldSignOut, Person: AsterfieldPerson{Sub: "stays"}},
+					"identities": {Kind: AsterfieldIdentities, Person: AsterfieldPerson{Sub: "stays", TelegramIDs: []int64{1}, GoogleSubs: []string{"g"}}},
+				}[e], closedRules)
+				// Nor does it take an event within the hour.
+				exec(t, s, `UPDATE maply.asterfield_out SET received_at = now() - interval '7 days'`)
+				if err := s.DeleteExpired(ctx, time.Now()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if in := sees(t, s, 4); in != "" || countOf(t, s, `SELECT count(*) FROM maply.account`) != 1 {
+				t.Errorf("the browser of the Google is in %q, and hers is %q", in, a.ID)
+			}
+		})
+	}
+	t.Run("a sign-in of the other one on its way", func(t *testing.T) {
+		s := testStore(t)
+		enter(t, s, AsterfieldPerson{Sub: "goes", GoogleSubs: []string{"g"}}, "", closedRules)
+		told(t, s, AsterfieldEvent{Kind: AsterfieldMerged, Person: AsterfieldPerson{Sub: "stays"}, From: "goes"}, closedRules)
+		_, _, err := s.SignInAsterfield(ctx, AsterfieldSignIn{AsterfieldPerson: AsterfieldPerson{Sub: "goes", GoogleSubs: []string{"g"}}, At: at}, "", closedRules)
+		if !errors.Is(err, ErrSignedOut) {
+			t.Fatalf("= %v", err)
 		}
 	})
 }

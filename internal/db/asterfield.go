@@ -39,8 +39,10 @@ const ViaAsterfield = "asterfield"
 // for seven days.
 const eventMemory = 8 * 24 * time.Hour
 
-// outMemory is how long a sign-out is kept. An ID token from before it is
-// good for ten minutes.
+// outMemory is how long a sign-out is kept, for an ID token from before it,
+// which is good for ten minutes. One of everything is kept for eventMemory
+// while the person is in maply: what they join to their account after it may
+// have browsers from before it.
 const outMemory = time.Hour
 
 // AsterfieldPerson is what the Asterfield account says of a person.
@@ -255,7 +257,7 @@ func (s *Store) ApplyAsterfield(ctx context.Context, ev AsterfieldEvent, rules R
 			}
 			return s.forget(ctx, tx, sub, rules)
 		case AsterfieldMerged:
-			return s.mergeSubs(ctx, tx, sub, ev.From, rules)
+			return s.mergeSubs(ctx, tx, sub, ev.From, ev.At, rules)
 		case AsterfieldIdentities:
 			if _, linked, err := linkOf(ctx, tx, sub); err != nil || !linked {
 				return err
@@ -600,6 +602,12 @@ func (s *Store) place(ctx context.Context, tx pgx.Tx, p AsterfieldPerson, guest 
 	if err := dropStrangers(ctx, tx, p.Sub, append(touched, base.ID)...); err != nil {
 		return acc, res, err
 	}
+	// The account may have taken in another one since they signed out of
+	// everything, with browsers from before that.
+	if _, err := tx.Exec(ctx, `DELETE FROM session s USING asterfield_out o
+		WHERE o.sub = $1 AND o.sid = '' AND s.account_id = $2 AND date_trunc('second', s.created_at) <= o.out_at`, p.Sub, base.ID); err != nil {
+		return acc, res, fmt.Errorf("asterfield: signed out before: %w", err)
+	}
 	if changed {
 		if err := s.unifyNames(ctx, tx, base.ID); err != nil {
 			return acc, res, err
@@ -710,7 +718,8 @@ func setSignIns(ctx context.Context, tx pgx.Tx, x *Account, telegram int64, goog
 }
 
 // takeIn makes x, an account without a Telegram, part of base. Its browsers
-// stay signed in: the person is the same one.
+// stay signed in: the person is the same one. Those a sign-out was for are
+// the caller's.
 func (s *Store) takeIn(ctx context.Context, tx pgx.Tx, base, x *Account) error {
 	if err := s.absorb(ctx, tx, base.ID, base.TelegramUserID, *x); err != nil {
 		return err
@@ -744,14 +753,19 @@ func (s *Store) AsterfieldHas(ctx context.Context, accountID, kind, sub string) 
 
 // mergeSubs makes the person from the person sub: two Asterfield accounts are
 // one, and sub is the one that stays. Their maply accounts become one too,
-// unless each has a Telegram. Then the browsers go with sub, and the other
-// account is that Telegram's as before.
-func (s *Store) mergeSubs(ctx context.Context, tx pgx.Tx, sub, from string, rules Rules) error {
+// unless each has a Telegram: then the other one is that Telegram's as before.
+// Joining signs the person out of both. Of sub Asterfield says so in an event
+// of its own; the browsers of from end here, or they would be in the joined
+// account when that event came first.
+func (s *Store) mergeSubs(ctx context.Context, tx pgx.Tx, sub, from string, at time.Time, rules Rules) error {
 	if from == "" || len(from) > 255 {
 		return errors.New("asterfield event: merged from nobody")
 	}
 	if from == sub {
 		return nil
+	}
+	if err := signOut(ctx, tx, from, "", at); err != nil {
+		return err
 	}
 	b, ok, err := linkOf(ctx, tx, from)
 	if err != nil || !ok {
@@ -767,7 +781,7 @@ func (s *Store) mergeSubs(ctx context.Context, tx pgx.Tx, sub, from string, rule
 			return err
 		}
 	}
-	// The browsers of from are the browsers of sub now.
+	// A browser of from that began later is one of sub.
 	if _, err := tx.Exec(ctx, `UPDATE session SET asterfield_sub = $1 WHERE asterfield_sub = $2`, sub, from); err != nil {
 		return fmt.Errorf("asterfield: merge sessions: %w", err)
 	}
