@@ -6,13 +6,17 @@ import (
 	"crypto/sha256"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/asterfield-dev/maply/internal/account"
 	"github.com/asterfield-dev/maply/internal/api"
+	"github.com/asterfield-dev/maply/internal/card"
 	"github.com/asterfield-dev/maply/internal/db"
+	"github.com/asterfield-dev/maply/internal/oidc/oidctest"
+	"github.com/asterfield-dev/maply/web"
 )
 
 // routeStore is a store with one signed-in account and nothing else; any
@@ -94,5 +98,67 @@ func TestAccountRoutesReachTheirHandlers(t *testing.T) {
 		if strings.HasPrefix(c.path, "/api/account?") && store.deleted == "" {
 			t.Errorf("%s %s deleted nothing", c.method, c.path)
 		}
+	}
+}
+
+// maply moved once, and its old name leads to the same service for messages
+// in chats and pages that are open. What is asked by that name gets the same
+// answer as by the name of APP_URL, and nothing in it names the old one. Only
+// a sign-in cannot begin there: it comes back to the name of APP_URL, and its
+// cookie stays behind, so the redirect rule in docs/releases.md has its start.
+func TestAskedByTheOldName(t *testing.T) {
+	const old, now = "maply.old.test", "maply.test"
+	token := strings.Repeat("a", 43)
+	fake := oidctest.Start(t, "maply", "secret", false)
+	accounts := account.New(account.Config{Store: &routeStore{session: sha256.Sum256([]byte(token))}, Key: []byte("k"), AppURL: "https://" + now + "/"})
+	accounts.SetAsterfield(account.Asterfield(fake.Issuer, "https://"+now+"/", "maply", "secret"), fake.Issuer)
+	app, err := web.HandlerWithMeta("https://"+now+"/", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	none := http.HandlerFunc(http.NotFound)
+	h := routes((&api.Server{Accounts: accounts}).Handler(), accounts, app, (&card.Service{}).Handler(), none)
+	ask := func(host, method, path string, cookies ...*http.Cookie) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, strings.NewReader("{}"))
+		req.Host = host
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Sec-Fetch-Site", "same-origin")
+		for _, c := range cookies {
+			req.AddCookie(c)
+		}
+		rr := httptest.NewRecorder()
+		h.ServeHTTP(rr, req)
+		return rr
+	}
+
+	session := &http.Cookie{Name: account.SessionCookie, Value: token}
+	for path, status := range map[string]int{
+		"GET /": 200, "GET /today": 200, "GET /play": 200, "GET /days/14": 200, "GET /u/oksana": 200, "GET /p/oksana": 200, "GET /party/K7QF": 200,
+		"GET /app.js": 200, "GET /texts/en.json": 200, "GET /favicon.ico": 200, "GET /robots.txt": 404, "GET /sitemap.xml": 404,
+		"GET /privacy": 200, "GET /about": 200, "GET /api/me": 200, "POST /auth/google/link": 200, "POST /auth/asterfield/events": 400,
+		"POST /auth/logout": 200, "GET /card/img/AAAAAAAAAAAAAAAAAAAAAA.jpg": 404, "GET /img/none": 404, "GET /og/day/none": 404,
+	} {
+		method, path, _ := strings.Cut(path, " ")
+		got, want := ask(old, method, path, session), ask(now, method, path, session)
+		if got.Code != status || want.Code != status || got.Body.String() != want.Body.String() {
+			t.Errorf("%s %s = %d by the old name and %d by the new one, want the same %d", method, path, got.Code, want.Code, status)
+		}
+		if strings.Contains(got.Body.String(), old) {
+			t.Errorf("%s %s names the old name", method, path)
+		}
+	}
+
+	start := ask(old, "GET", "/auth/asterfield/start?return_to=/days")
+	to, err := url.Parse(start.Header().Get("Location"))
+	if err != nil || to.Query().Get("redirect_uri") != "https://"+now+"/auth/asterfield/callback" {
+		t.Fatalf("a sign-in begun by the old name goes to %s", to)
+	}
+	flow := start.Result().Cookies()
+	if len(flow) != 1 || flow[0].Name != account.FlowCookie || flow[0].Domain != "" {
+		t.Fatalf("its cookies = %v, want one that stays at its name", flow)
+	}
+	back := ask(now, "GET", "/auth/asterfield/callback?code=c&state="+url.QueryEscape(to.Query().Get("state"))+"&iss="+url.QueryEscape(fake.Issuer))
+	if got := back.Header().Get("Location"); got != "/?auth=expired" {
+		t.Fatalf("it comes back with %q: the rule needs no start any more", got)
 	}
 }

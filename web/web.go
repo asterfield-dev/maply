@@ -77,6 +77,8 @@ type file struct {
 type handler struct {
 	files map[string]file
 	meta  MetaFunc
+	// base is the site's address without a slash at the end, or empty.
+	base string
 }
 
 // Meta is what a link to one of Pages shows before it is opened: the title,
@@ -128,15 +130,17 @@ func isPage(name string) bool {
 
 // Handler serves the app at the root: "/" and every address in Pages is
 // index.html, anything else not in the embedded tree is a 404.
-func Handler() (http.Handler, error) { return HandlerWithMeta(nil) }
+func Handler() (http.Handler, error) { return HandlerWithMeta("", nil) }
 
 // HandlerWithMeta is Handler with the link previews of the pages meta knows.
-func HandlerWithMeta(meta MetaFunc) (http.Handler, error) {
+// Every page names itself by its address under appURL, whatever name it was
+// asked by; an empty appURL names nothing.
+func HandlerWithMeta(appURL string, meta MetaFunc) (http.Handler, error) {
 	root, err := fs.Sub(embedded, "app")
 	if err != nil {
 		return nil, err
 	}
-	h := &handler{files: map[string]file{}, meta: meta}
+	h := &handler{files: map[string]file{}, meta: meta, base: strings.TrimRight(appURL, "/")}
 	err = fs.WalkDir(root, ".", func(name string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
 			return err
@@ -186,24 +190,33 @@ func HandlerWithMeta(meta MetaFunc) (http.Handler, error) {
 // from the root.
 var localRef = regexp.MustCompile(`(src|href)="([^":?#]+\.(?:js|css|svg|png))"`)
 
-// host is a Host header fit to name the preview's address with.
-var host = regexp.MustCompile(`^[A-Za-z0-9.-]{1,253}(:[0-9]{1,5})?$`)
+// index is index.html at page, "/" or one of Pages, with the page's own
+// address. Search engines take it for the page's one address, and ready.js
+// sends a browser there that came by a name maply had before.
+func (h *handler) index(page string) file {
+	f := h.files["/index.html"]
+	if h.base == "" {
+		return f
+	}
+	return withHead(f, `<link rel="canonical" href="`+html.EscapeString(h.base+page)+`">`)
+}
 
 // personPage is index.html for a player's page, /u/<username> or the old
 // /p/<slug>: kept out of search engines, with the player's picture for a
 // link's preview, which needs an absolute address. api is the picture's
 // path under /api; key is a path segment isPage accepted.
-func personPage(f file, api, key string, r *http.Request) file {
+func (h *handler) personPage(f file, api, key string) file {
 	meta := `<meta name="robots" content="noindex, nofollow">`
-	if host.MatchString(r.Host) {
-		scheme := "https"
-		if h, _, _ := strings.Cut(r.Host, ":"); h == "127.0.0.1" || h == "localhost" {
-			scheme = "http"
-		}
-		meta += `<meta property="og:image" content="` + scheme + "://" + r.Host + "/api/" + api + "/" + key + `/card.png">` +
+	if h.base != "" {
+		meta += `<meta property="og:image" content="` + html.EscapeString(h.base+"/api/"+api+"/"+key) + `/card.png">` +
 			`<meta name="twitter:card" content="summary_large_image">`
 	}
-	data := bytes.Replace(f.data, []byte("</head>"), []byte(meta+"</head>"), 1)
+	return withHead(f, meta)
+}
+
+// withHead is f with tags at the end of its head.
+func withHead(f file, tags string) file {
+	data := bytes.Replace(f.data, []byte("</head>"), []byte(tags+"</head>"), 1)
 	sum := sha256.Sum256(data)
 	return file{data: data, etag: `"` + hex.EncodeToString(sum[:12]) + `"`, ctype: f.ctype}
 }
@@ -246,31 +259,30 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	name := path.Clean(r.URL.Path)
-	page := name
-	app := isPage(name)
+	page := path.Clean(r.URL.Path)
+	app := isPage(page)
 	if app && h.meta != nil {
-		if m, ok := h.meta(r, name); ok {
+		if m, ok := h.meta(r, page); ok {
 			// The preview's words follow the reader's language.
 			w.Header().Set("Vary", "Accept-Language")
 			if m.NoIndex {
 				w.Header().Set("X-Robots-Tag", "noindex, nofollow")
 			}
-			h.serve(w, r, withMeta(h.files["/index.html"], m))
+			h.serve(w, r, withMeta(h.index(page), m))
 			return
 		}
 	}
-	if name == "/" || app {
-		name = "/index.html"
+	f, ok := h.files[page]
+	if page == "/" || app {
+		f, ok = h.index(page), true
 	}
-	f, ok := h.files[name]
 	if !ok {
 		http.NotFound(w, r)
 		return
 	}
 	for _, kind := range []string{"p", "u"} {
-		if key, ok := strings.CutPrefix(page, "/"+kind+"/"); ok && name == "/index.html" {
-			f = personPage(f, kind, key, r)
+		if key, ok := strings.CutPrefix(page, "/"+kind+"/"); ok && app {
+			f = h.personPage(f, kind, key)
 			w.Header().Set("X-Robots-Tag", "noindex, nofollow")
 		}
 	}
@@ -301,9 +313,7 @@ func withMeta(idx file, m Meta) file {
 	if m.NoIndex {
 		tag("name", "robots", "noindex, nofollow")
 	}
-	data := bytes.Replace(idx.data, []byte("</head>"), []byte(b.String()+"</head>"), 1)
-	sum := sha256.Sum256(data)
-	return file{data: data, etag: `"` + hex.EncodeToString(sum[:12]) + `"`, ctype: idx.ctype}
+	return withHead(idx, b.String())
 }
 
 func (h *handler) serve(w http.ResponseWriter, r *http.Request, f file) {
@@ -312,8 +322,8 @@ func (h *handler) serve(w http.ResponseWriter, r *http.Request, f file) {
 	hd.Set("Content-Security-Policy", CSP)
 	hd.Set("X-Content-Type-Options", "nosniff")
 	hd.Set("Referrer-Policy", "no-referrer")
-	// The site is only ever HTTPS behind Cloudflare. Without subdomains: the
-	// rest of ws04.cc is not this app's to decide.
+	// The site is only ever HTTPS behind Cloudflare. Without subdomains: it
+	// has none.
 	hd.Set("Strict-Transport-Security", "max-age=31536000")
 	hd.Set("ETag", f.etag)
 	if f.immutable {

@@ -243,7 +243,8 @@ func run(logger *slog.Logger, dsn, addr, places, state string, days int, fresh, 
 		Now:         e.Clock.Now,
 	}
 	game := e.API.Handler()
-	app, err := web.HandlerWithMeta(e.API.PageMeta)
+	// The stand is opened by any address it listens on, so its pages name none.
+	app, err := web.HandlerWithMeta("", e.API.PageMeta)
 	if err != nil {
 		return err
 	}

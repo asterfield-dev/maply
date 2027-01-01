@@ -72,7 +72,7 @@ func TestPages(t *testing.T) {
 // A page the meta hook knows carries its preview in the head, escaped, and
 // is otherwise the same app; one it does not know is the plain page.
 func TestPageMeta(t *testing.T) {
-	h, err := HandlerWithMeta(func(r *http.Request, p string) (Meta, bool) {
+	h, err := HandlerWithMeta("", func(r *http.Request, p string) (Meta, bool) {
 		if p != "/days/14" {
 			return Meta{}, false
 		}
@@ -115,39 +115,64 @@ func TestPageMeta(t *testing.T) {
 }
 
 // A public profile is the app too, kept out of search engines, with the
-// player's picture for a link's preview at the address it was asked by.
+// player's picture for a link's preview at the site's own address, whatever
+// name the page was asked by.
 func TestPublicPage(t *testing.T) {
-	h, err := Handler()
-	if err != nil {
-		t.Fatal(err)
-	}
-	get := func(host string) *httptest.ResponseRecorder {
+	get := func(appURL string) *httptest.ResponseRecorder {
+		h, err := HandlerWithMeta(appURL, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
 		req := httptest.NewRequest(http.MethodGet, "/p/Ab_9-xYz0123456789abcd", nil)
-		req.Host = host
+		req.Host = "maply.old.test"
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, req)
 		return rec
 	}
-	rec := get("maply.ws04.cc")
+	rec := get("https://maply.test/")
 	body := rec.Body.String()
 	if rec.Code != http.StatusOK || rec.Header().Get("X-Robots-Tag") != "noindex, nofollow" || rec.Header().Get("Content-Security-Policy") != CSP ||
 		!strings.Contains(body, `<meta name="robots" content="noindex, nofollow">`) ||
-		!strings.Contains(body, `<meta property="og:image" content="https://maply.ws04.cc/api/p/Ab_9-xYz0123456789abcd/card.png">`) ||
-		!strings.Contains(body, `<script defer src="/app.js?v=`) {
+		!strings.Contains(body, `<meta property="og:image" content="https://maply.test/api/p/Ab_9-xYz0123456789abcd/card.png">`) ||
+		!strings.Contains(body, `<script defer src="/app.js?v=`) || strings.Contains(body, "maply.old.test") {
 		t.Fatalf("GET /p/… = %d %v\n%s", rec.Code, rec.Header(), body)
 	}
 	if rec.Header().Get("ETag") == serve(t, "/", nil).Header().Get("ETag") {
 		t.Error("the public page shares the app's ETag")
 	}
-	if body := get("127.0.0.1:8416").Body.String(); !strings.Contains(body, `content="http://127.0.0.1:8416/api/p/`) {
-		t.Errorf("the stand's preview address:\n%s", body)
-	}
-	// A Host that could break out of the attribute names no picture.
-	if body := get(`x"><script>`).Body.String(); strings.Contains(body, "og:image") || !strings.Contains(body, `name="robots"`) {
-		t.Errorf("odd Host:\n%s", body)
+	// Without the site's address there is no picture to name.
+	if body := get("").Body.String(); strings.Contains(body, "og:image") || !strings.Contains(body, `name="robots"`) {
+		t.Errorf("without an address:\n%s", body)
 	}
 	if rec := serve(t, "/", nil); rec.Header().Get("X-Robots-Tag") != "" || strings.Contains(rec.Body.String(), "og:image") {
 		t.Error("the app's own page is marked as a public profile")
+	}
+}
+
+// Every page names its own address at the site's, whatever name it was asked
+// by, and only there is anything of the site's address in it.
+func TestPagesNameTheirAddress(t *testing.T) {
+	h, err := HandlerWithMeta("https://maply.test/", func(_ *http.Request, p string) (Meta, bool) {
+		return Meta{Title: "maply #14", URL: "https://maply.test" + p}, p == "/days/14"
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for asked, own := range map[string]string{"/": "/", "/today": "/today", "/play?mode=classic": "/play", "/days/": "/days", "/days/14?lang=uk": "/days/14", "/u/oksana": "/u/oksana"} {
+		req := httptest.NewRequest(http.MethodGet, asked, nil)
+		req.Host = "maply.old.test"
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		head, _, _ := strings.Cut(rec.Body.String(), "</head>")
+		if want := `<link rel="canonical" href="https://maply.test` + own + `">`; rec.Code != http.StatusOK || strings.Count(head, want) != 1 || strings.Count(head, "canonical") != 1 {
+			t.Errorf("GET %s = %d without %s", asked, rec.Code, want)
+		}
+		if strings.Contains(rec.Body.String(), "maply.old.test") {
+			t.Errorf("GET %s names the address it was asked by", asked)
+		}
+	}
+	if strings.Contains(serve(t, "/", nil).Body.String(), "canonical") {
+		t.Error("a site without an address names one")
 	}
 }
 
