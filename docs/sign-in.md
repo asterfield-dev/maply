@@ -262,15 +262,16 @@ sign-ins. Events wait on the account's side.
 
 ### When the account's signing key was stolen
 
-Whoever has it can sign in as anybody. When the account has its new key, stop
-maply, end every session that came through the account, and start maply again:
+Whoever has it can sign in as anybody. The whole order is in the account's
+`docs/run.md`; maply's part is this. Stop maply before the account gets its new
+key: a running maply still takes the key it has read. While it is stopped, end
+every session that came through the account:
 
 ```sql
 DELETE FROM maply.session WHERE via = 'asterfield';
 ```
 
-A running maply still takes the key it has read, and remembers a session for
-half a minute.
+Start it when the account runs again. Everybody signs in once more.
 
 ### Check it
 
